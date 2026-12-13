@@ -1944,7 +1944,7 @@ if (fw_mit_zielen()) { echo ansage_testknoepfe_html(fw_tts($fw_cfg), fw_ansage_k
 <!-- ================= Reiter: Logdateien ================= -->
 <div class="sm-seite<?= $fw_tab === 'tab-log' ? ' sm-active' : '' ?>" id="tab-log">
 <h2><?= fw_e(fw_t('LOG.H')) ?></h2>
-<p class="sm-hilfe"><?= fw_t('LOG.ERKLAERUNG') ?>
+<p class="sm-hilfe"><?= fw_t('LOG.ERKLAERUNG') ?>&#32;
 <span class="sm-mono"><?= fw_e($fw_p['log']) ?></span></p>
 <?php if ($fw_logzeilen) { ?>
 <div class="sm-log"><?= fw_e(implode("\n", $fw_logzeilen)) ?></div>
@@ -1987,7 +1987,7 @@ if (fw_mit_zielen()) { echo ansage_testknoepfe_html(fw_tts($fw_cfg), fw_ansage_k
 <?php } ?>
 
 <h3><?= fw_e(fw_t('LOG.H_START')) ?></h3>
-<p class="sm-hilfe"><?= fw_t('LOG.START_ERKLAERUNG') ?>
+<p class="sm-hilfe"><?= fw_t('LOG.START_ERKLAERUNG') ?>&#32;
 <span class="sm-mono"><?= fw_e($fw_p['dienstlog']) ?></span></p>
 <?php $fw_startzeilen = fw_log_ende($fw_p['dienstlog'], 60); ?>
 <?php if ($fw_startzeilen) { ?>
