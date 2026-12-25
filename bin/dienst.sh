@@ -83,7 +83,7 @@ fw_wurzel_suchen() {
 }
 BASE=""
 if [ -n "${LBHOMEDIR:-}" ]; then
-    if [ -d "$LBHOMEDIR/config/plugins" ] && [ -d "$LBHOMEDIR/data/plugins" ]; then
+    if [ -d "$LBHOMEDIR/config/plugins" ] && [ -d "$LBHOMEDIR/data/plugins" ] && [ -f "$LBHOMEDIR/config/system/general.json" ]; then
         BASE="$LBHOMEDIR"
     fi
 else

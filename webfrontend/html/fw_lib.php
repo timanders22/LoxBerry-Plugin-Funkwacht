@@ -61,6 +61,7 @@ require_once __DIR__ . '/meldung.php';     // Statusmeldungen an SignalBot (seit
  * 12.11.2026, Umbau dieser Linie 18.11.2026). Liegt neben dieser Datei und schuetzt sich selbst gegen doppeltes
  * Laden. */
 require_once __DIR__ . '/sicherung.php';
+require_once __DIR__ . '/schaubild.php';
 require_once __DIR__ . '/haus_bereiche.php';     // gemeinsame Bereiche unter haus/ (seit 1.0.32, Regeln/07)
 function fw_x($s) { return htmlspecialchars((string) $s, ENT_QUOTES | ENT_XML1, 'UTF-8'); }
 
@@ -229,6 +230,7 @@ function fw_vorgaben()
          * Vorgaben) und der Vermerk der Sprechtoken (nie aus einer Sicherung, ohne Eintrag dasselbe wie leer). */
         'ansage_regeln' => ansage_regeln_vorgaben(),
         'ansage_token_herkunft' => array(),
+        'schaubild' => schaubild_vorgaben(),
     );
 }
 
@@ -762,12 +764,20 @@ function fw_lade_b($maskiert = true)
     return $b;
 }
 
+/** Der verwendete Stand mit dem Sprachblock, wie er im Betrieb gilt (ein ungueltiger als 'aus'). */
+function fw_lade_verwendet($cfg = null)
+{
+    if (!is_array($cfg)) { $cfg = fw_config(false); }
+    if (is_array($cfg) && array_key_exists('tts', $cfg)) { $cfg['tts'] = fw_tts($cfg); }
+    return $cfg;
+}
+
 /** Die Lade-Beanstandungen: rohe Dateiwerte gegen den verwendeten Stand ($cfg, sonst fw_config(false)). */
 function fw_lade_beanstandungen($cfg = null, $maskiert = true)
 {
     $d = fw_lade_roh();
     if ($d === null) { return array(); }
-    return sicherung_lade_beanstandungen(fw_lade_b($maskiert), $d, is_array($cfg) ? $cfg : fw_config(false));
+    return sicherung_lade_beanstandungen(fw_lade_b($maskiert), $d, fw_lade_verwendet($cfg));
 }
 
 /** Vor dem Schreiben: jedes beanstandete Feld, das $cfg nicht geaendert hat, bekommt seinen Dateiwert zurueck. */
@@ -775,7 +785,7 @@ function fw_lade_behalten(array $cfg)
 {
     $d = fw_lade_roh();
     if ($d === null) { return $cfg; }
-    $v = fw_config(false);
+    $v = fw_lade_verwendet();
     list($cfg, ) = sicherung_lade_behalten($cfg, $d, $v, sicherung_lade_beanstandungen(fw_lade_b(false), $d, $v));
     return $cfg;
 }
@@ -2343,6 +2353,7 @@ function fw_einstellung_pruefen($k, $w)
         return array(sprintf(fw_t('DURCHSAGE.SICH_WERT'),
                              is_array($w) ? ansage_kennung_text($fw_tg, fw_ansage_k()) : 'tts'));
     }
+    if ($k === 'schaubild') { return array_map(function ($x) { return 'schaubild: ' . schaubild_t($x, array('t' => 'fw_t')); }, schaubild_block_pruefen($w)); }
     $zahlen = fw_betrieb_zahlen();
     if ($k === 'geraete') {
         /* Eine LISTE von Zeilen, keine Zuordnung mit Schluesseln: aus
@@ -2559,6 +2570,7 @@ function fw_sicherung_beschreibung()
             },
             'wandeln' => function ($w) { $g = ''; return ansage_regeln_wert($w, $g); }),
         'zugang' => sicherung_block(array('broker_pass')),
+        'schaubild' => schaubild_sicherung_knoten(array('t' => 'fw_t')),
     );
     foreach (array('ansage_gestoert', 'ansage_wieder', 'befehle_mqtt_ein', 'endpunkt_ein') as $s) {
         $schluessel[$s] = array('fehlt' => 'behalten');
@@ -2792,12 +2804,6 @@ function fw_ansage_anlaesse()
     return array('gestoert' => 'ansage_gestoert', 'wieder' => 'ansage_wieder');
 }
 
-/** Alle Schluessel der Ansage in der Konfiguration (Sicherungen von vor 1.0.11 tragen sie nicht). */
-function fw_ansage_schluessel()
-{
-    return array_merge(array('tts'), array_values(fw_ansage_anlaesse()));
-}
-
 /* ---------------- Sprachansagen: Regeln aus dem Stamm (1.0.19, Welle S2, Stamm sprachausgabe.php 1.3.2) ----------------
  *
  * Nachtruhe, Sperre und Schalter "Ansagen aus" stehen im Stamm. Ab Werk EIN: ansage_werk_block() in den Vorgaben, also nur fuer einen
@@ -2988,8 +2994,8 @@ function fw_meld_weg(array $l, $weg)
 function fw_tts($cfg = null)
 {
     $cfg = is_array($cfg) ? $cfg : fw_config(false);
-    list($t) = ansage_vervollstaendigen(isset($cfg['tts']) && is_array($cfg['tts']) ? $cfg['tts'] : array(), 'aus');
-    return $t;
+    list($t) = ansage_unbekannte_verwerfen(isset($cfg['tts']) && is_array($cfg['tts']) ? $cfg['tts'] : array());
+    return ansage_block_oder_aus($t, fw_ansage_modi());
 }
 
 /** Ist eine Ausgabeart gewaehlt? */
@@ -3553,7 +3559,7 @@ function fw_schaltende()
  */
 function fw_befehl_annehmen($aktion, array $param, $quelle)
 {
-    $wo = $quelle === 'mqtt' ? 'MQTT' : 'Endpunkt';
+    $wo = $quelle === 'mqtt' ? 'MQTT' : ($quelle === 'schaubild' ? 'Schaubild' : 'Endpunkt');
     $raus = function ($grund, $http, $zusatz = '') {
         return array('ok' => 0, 'grund' => $grund, 'http' => $http,
                      'zeilen' => $zusatz === '' ? array('FEHLER;OK=0;GRUND=' . $grund)

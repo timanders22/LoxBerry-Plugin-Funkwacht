@@ -391,6 +391,8 @@ function fw_test_selbstpruefung()
     $o[] = fw_pruefzeile(fw_klartext('TEST.P_F_REITER'), $ok, $txt);
     list($ok, $txt) = fw_probe_smactive();
     $o[] = fw_pruefzeile(fw_klartext('TEST.P_F_SMACTIVE'), $ok, $txt);
+    list($ok, $txt) = schaubild_pruefzeile(require __DIR__ . '/schaubild_linie.php');
+    $o[] = fw_pruefzeile(fw_klartext('SCHAUBILD.PRUEFUNG'), $ok, $txt);
     list($ok, $txt) = fw_felder_kongruent();
     $o[] = fw_pruefzeile(fw_klartext('TEST.P_F_FELDER'),
                          $ok === 1 ? true : ($ok === 0 ? false : null), $txt);

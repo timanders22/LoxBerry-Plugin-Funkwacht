@@ -37,8 +37,11 @@
  * der Befehlsbruecke an.
  */
 
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen();
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 require_once __DIR__ . '/fw_lib.php';
+schaubild_band_http('aktion', array('nr', 'dauer'), array('status', 'json', 'geraet'));
 
 header('Content-Type: text/plain; charset=utf-8');
 header('Cache-Control: no-store');
@@ -61,7 +64,7 @@ if (!is_string($fw_soll) || trim($fw_soll) === '') {
         : "Das gespeicherte Wortzeichen hat nicht die Form, die das Plugin erzeugt - bitte in der Oberflaeche ein neues erzeugen.\n");
     exit;
 }
-if (!hash_equals($fw_soll, $fw_ist)) {
+if (!schaubild_band_frei(hash_equals($fw_soll, $fw_ist))) {
     http_response_code(403);
     echo "FEHLER;OK=0;GRUND=TOKEN\n";
     exit;

@@ -32,6 +32,12 @@ case "$3" in
         fi ;;
 esac
 
+# plugininstall.pl ruft beim Entfernen jedes data/system/uninstall/<name>* auf; $2 ist der Name des entfernten Plugins.
+if [ -n "$2" ] && [ "$2" != "funkwacht" ]; then
+    echo "<INFO> Deinstallation von '$2' - dieses Skript gehoert zu 'funkwacht' und tut nichts."
+    exit 0
+fi
+
 SELF=$(cd "$(dirname "$0")" && pwd)
 ARGV3=$3
 ARGV5=$5
@@ -62,7 +68,7 @@ fw_wurzel_suchen() {
 }
 if [ -z "$BASE" ]; then
     BASE=$(fw_wurzel_suchen "$(dirname "$(readlink -f "$0")")") || BASE=""
-elif [ ! -d "$BASE/config/plugins" ] || [ ! -d "$BASE/data/plugins" ]; then
+elif [ ! -d "$BASE/config/plugins" ] || [ ! -d "$BASE/data/plugins" ] || [ ! -f "$BASE/config/system/general.json" ]; then
     echo "<FAIL> $BASE (fuenftes Argument bzw. \$LBHOMEDIR) traegt kein config/plugins und data/plugins."
     BASE=""
 fi

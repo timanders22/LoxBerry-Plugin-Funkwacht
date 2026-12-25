@@ -24,6 +24,12 @@
  * 4. DER WAECHTER LAESST SICH SCHALTEN.
  */
 
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen(array('g_abstand' => 1, 'g_aktiv' => 1, 'g_alter' => 1, 'g_art' => 1, 'g_art2' => 1, 'g_container' => 1,
+    'g_dienst' => 1, 'g_dienstnach' => 1, 'g_folge' => 1, 'g_heilen' => 1, 'g_hub' => 1, 'g_kennung' => 1, 'g_lernen' => 1,
+    'g_name' => 1, 'g_pfad' => 1, 'g_pfad2' => 1, 'g_port' => 1, 'g_ruhe' => 1, 'g_stufe' => 1, 'g_tag' => 1, 'g_thema' => 1,
+    'g_thema2' => 1, 'g_usb' => 1, 'g_verkn' => 1, 'g_wachstum' => 1, 'tts_ziel_art' => 1, 'tts_ziel_ein' => 1,
+    'tts_ziel_laut' => 1, 'tts_ziel_loeschen' => 1, 'tts_ziel_sprache' => 1, 'tts_ziel_wo' => 1));
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 
 /* Die Bibliothek liegt im UNANGEMELDETEN Bereich. Der Weg dorthin sieht im
@@ -65,7 +71,7 @@ if ($fw_p['home'] !== '' && is_file($fw_p['home'] . '/libs/phplib/loxberry_syste
  * tragen dieselben Namen - dass sie auseinanderlaufen KOENNEN, ist der Preis
  * dafuer, dass das Pruefwerkzeug sie ueberhaupt sieht. Dagegen steht keine
  * Hoffnung, sondern die Kongruenzprobe im Reiter Test. */
-$fw_reiter = array('tab-settings', 'tab-mqtt', 'tab-loxone', 'tab-test', 'tab-log');
+$fw_reiter = array('tab-settings', 'tab-schaubild', 'tab-mqtt', 'tab-loxone', 'tab-test', 'tab-log');
 $fw_tab = 'tab-settings';
 if (isset($_POST['activetab']) && in_array((string) $_POST['activetab'], $fw_reiter, true)) {
     $fw_tab = (string) $_POST['activetab'];
@@ -182,6 +188,16 @@ function fw_ek($form, $k)
     return $ja ? ' class="sm-beanstandet" aria-invalid="true"' : '';
 }
 
+$fw_sb = require __DIR__ . '/schaubild_linie.php';
+if (!$fw_post && isset($_GET['schaubild'])) {
+    fw_token();
+    schaubild_abruf($fw_sb, fw_schaubild_felder());
+}
+function fw_schaubild_felder()
+{
+    return '<input data-role="none" type="hidden" name="fmt" value="' . fw_e(fw_formtoken()) . '"><input data-role="none" type="hidden" name="activetab" value="tab-schaubild">';
+}
+
 /* U8: das Ergebnis des vorigen POST - NUR beim GET gelesen (Regeln/04). */
 if (!$fw_post) {
     $fw_einmal = fw_einmal_lesen();
@@ -206,6 +222,12 @@ if ($fw_post) {
         $fw_fehler[] = fw_t('FEHLER.FREMDES_FORMULAR');
         fw_log('Ein Formular ohne gueltiges Merkmal wurde abgewiesen.');
     }
+}
+
+if ($fw_post && isset($_POST['action']) && $_POST['action'] === 'schaubild') {
+    list($fw_sb_ok, $fw_sb_satz) = schaubild_absenden($fw_sb, $_POST);
+    if ($fw_sb_ok) { $fw_meldungen[] = fw_e($fw_sb_satz); } else { $fw_misslungen[] = fw_e($fw_sb_satz); }
+    $fw_tab = 'tab-schaubild';
 }
 
 /* ---------------- Vorlagen herunterladen ---------------- */
@@ -877,7 +899,7 @@ if ($fw_post && sicherung_lade_eingang($_POST) !== '') {
         $fw_fehler[] = sicherung_t('K_LADE_HAKEN_FEHLT', $fw_lb);
     } else {
         $fw_ld = fw_lade_roh();
-        $fw_lv = fw_config(false);
+        $fw_lv = fw_lade_verwendet();
         $fw_un = array();
         if ($fw_ld !== null) {
             list($fw_lneu, $fw_un) = sicherung_lade_uebernehmen_stand($fw_ld, $fw_lv, sicherung_lade_beanstandungen($fw_lb, $fw_ld, $fw_lv));
@@ -970,6 +992,14 @@ if ($fw_rahmen) {
 .sm-pre { background: #f4f4f4; border: 1px solid #ccc; padding: 10px; font-size: 0.85em;
     overflow: auto; margin: 8px 0; white-space: pre-wrap; }
 .sm-knopfreihe { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0 4px; align-items: stretch; }
+.sm-knopfreihe form { margin: 0; display: flex; flex-wrap: wrap; gap: 10px; max-width: 100%; }
+.sm-knopfreihe form > label, .sm-knopfreihe form > input { align-self: center; }
+@media (max-width: 640px) {
+    .sm-wrap .sm-knopfreihe .sm-btn, .sm-wrap a.sm-btn, .sm-wrap button.sm-btn { min-width: 0; max-width: 100%; box-sizing: border-box; white-space: normal; flex-shrink: 1; }
+    .sm-wrap select[data-role], .sm-wrap textarea[data-role], .sm-wrap input[data-role] { max-width: 100%; box-sizing: border-box; }
+    .sm-wrap label { white-space: normal; }
+    .sm-wrap code, .sm-wrap .sm-mono { overflow-wrap: anywhere; }
+}
 /* LoxBerry bringt jQuery Mobile mit. Das formatiert JEDES <button> mit eigenem
    Hintergrund UND eigenen Hover-Regeln. Ohne !important steht weisse Schrift
    auf hellgrauem Grund - und beim Ueberfahren weiss auf weiss. Die
@@ -1132,6 +1162,8 @@ fw_lade_melden($fw_lade); ?>
 <div class="sm-tabs">
 	<a class="sm-tab<?= $fw_tab === 'tab-settings' ? ' sm-active' : '' ?>" data-ziel="tab-settings"
 	   href="index.php?form=settings"><?= fw_e(fw_t('REITER.EINSTELLUNGEN')) ?></a>
+	<a class="sm-tab<?= $fw_tab === 'tab-schaubild' ? ' sm-active' : '' ?>" data-ziel="tab-schaubild"
+	   href="index.php?form=schaubild"><?= fw_e(fw_t('SCHAUBILD.REITER')) ?></a>
 	<a class="sm-tab<?= $fw_tab === 'tab-mqtt' ? ' sm-active' : '' ?>" data-ziel="tab-mqtt"
 	   href="index.php?form=mqtt">MQTT</a>
 	<a class="sm-tab<?= $fw_tab === 'tab-loxone' ? ' sm-active' : '' ?>" data-ziel="tab-loxone"
@@ -1497,6 +1529,12 @@ if ($fw_sich_mangel) { ?>
     <input data-role="none" type="hidden" name="aktion" value="zurueckspielen"><button data-role="none" class="sm-btn sm-b-aktion" type="submit" name="zurueckspielen" value="1"><?= fw_e(fw_t('SICH.K_ZURUECK')) ?></button>
   </form>
 </div>
+</div>
+
+<!-- ================= Reiter: Schaubild ================= -->
+<div class="sm-seite<?= $fw_tab === 'tab-schaubild' ? ' sm-active' : '' ?>" id="tab-schaubild">
+<h2><?= fw_e(fw_t('SCHAUBILD.REITER')) ?></h2>
+<?= schaubild_reiter_html($fw_sb, fw_schaubild_felder()) ?>
 </div>
 
 <!-- ================= Reiter: MQTT ================= -->
@@ -1935,6 +1973,7 @@ if (fw_mit_zielen()) { echo ansage_testknoepfe_html(fw_tts($fw_cfg), fw_ansage_k
     <input data-role="none" type="hidden" name="aktion" value="statistik_weg"><button data-role="none" class="sm-btn sm-b-aktion" type="submit" name="statistik_weg" value="1"><?= fw_e(fw_t('TEST.K_STATISTIK_WEG')) ?></button>
   </form>
 </div>
+<?= fw_ansage_lage_html($fw_cfg) ?>
 
 <?php if ($fw_testausgabe !== '') { ?>
 <div class="sm-pre"><?= fw_e($fw_testausgabe) ?></div>
@@ -2074,6 +2113,7 @@ foreach (array('befehle_start.log' => 'G44.H_LOG_BRUECKE', 'cron.err' => 'G44.H_
 	});
 })();
 </script>
+<script src="beschriftung.js?v=<?= (int) @filemtime(__DIR__ . '/beschriftung.js') ?>" defer></script>
 <?php
 if ($fw_rahmen) {
     LBWeb::lbfooter();
