@@ -63,6 +63,7 @@ require_once __DIR__ . '/meldung.php';     // Statusmeldungen an SignalBot (seit
 require_once __DIR__ . '/sicherung.php';
 require_once __DIR__ . '/schaubild.php';
 require_once __DIR__ . '/haus_bereiche.php';     // gemeinsame Bereiche unter haus/ (seit 1.0.32, Regeln/07)
+require_once __DIR__ . '/gesund.php';
 function fw_x($s) { return htmlspecialchars((string) $s, ENT_QUOTES | ENT_XML1, 'UTF-8'); }
 
 /* Wie viele Zeilen die Oberflaeche hoechstens fuehrt. Die WIRKLICHE Zahl
@@ -360,7 +361,7 @@ function fw_json_lesen_geprueft($pfad)
     if (!is_file($pfad)) { return array(array(), 'fehlt'); }
     $roh = @file_get_contents($pfad);
     if ($roh === false) { return array(array(), 'kaputt'); }
-    if (trim($roh) === '') { return array(array(), 'fehlt'); }
+    if (trim($roh, " \t\r\n") === '') { return array(array(), 'fehlt'); }
     $d = json_decode($roh, true);
     if (!is_array($d)) { return array(array(), 'kaputt'); }
     return array($d, 'ok');
@@ -382,10 +383,15 @@ function fw_json_lesen($pfad)
  */
 function fw_json_schreiben($pfad, $daten, $rechte = null)
 {
+    $json = json_encode($daten, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    return $json !== false && fw_text_schreiben($pfad, $json, $rechte);
+}
+
+/** Der fertige Text dazu, unteilbar. */
+function fw_text_schreiben($pfad, $json, $rechte = null)
+{
     $ordner = dirname($pfad);
     if (!is_dir($ordner) && !@mkdir($ordner, 0775, true) && !is_dir($ordner)) { return false; }
-    $json = json_encode($daten, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-    if ($json === false) { return false; }
     $tmp = $pfad . '.tmp.' . getmypid() . '.' . bin2hex(random_bytes(3));
     $fh = @fopen($tmp, 'c');
     if ($fh === false) { return false; }
@@ -435,6 +441,45 @@ function fw_geraet_geradebiegen($roh)
 }
 
 /**
+ * Fehlt funkwacht.json, ist sie leer oder beschaedigt: die Zweitschrift einmal Byte fuer Byte zurueckholen. Die
+ * beschaedigte Datei liegt danach als funkwacht.json.kaputt daneben. Laesst sich nicht schreiben, gelten die Werte der
+ * Zweitschrift nur im Speicher. Rueckgabe: die geltenden Felder.
+ */
+function fw_config_heilen()
+{
+    $p = fw_paths();
+    $fh = ($p['sicherung'] !== '' && is_file($p['sicherung'])) ? @fopen($p['sicherung'], 'rb') : false;
+    if ($fh) { flock($fh, LOCK_EX); }
+    list($roh, $zustand) = fw_json_lesen_geprueft($p['config']);
+    if ($zustand === 'ok' && $roh) {
+        if ($fh) { fclose($fh); }
+        return $roh;
+    }
+    $text = $fh ? (string) stream_get_contents($fh) : '';
+    $zweit = json_decode($text, true);
+    $da = is_array($zweit) && $zweit;
+    $lage = $zustand === 'kaputt' ? 'beschaedigt' : (is_file($p['config']) ? 'leer' : 'fehlte');
+    $weg = true;
+    if ($zustand === 'kaputt') {
+        $weg = @rename($p['config'], $p['config'] . '.kaputt');
+        if ($weg) { @chmod($p['config'] . '.kaputt', 0600); }
+        $daneben = basename($p['config']) . '.kaputt daneben.';
+        if (!$da) { fw_log('Die Konfiguration war unlesbar und liegt jetzt als ' . $daneben); }
+    }
+    if ($da) {
+        if ($weg && fw_text_schreiben($p['config'], $text, 0600)) {
+            fw_log('Konfiguration (' . $lage . ') aus der Zweitschrift wiederhergestellt.'
+                 . ($zustand === 'kaputt' ? ' Die beschaedigte Datei liegt als ' . $daneben : ''));
+        } else {
+            fw_log('Die Konfiguration (' . $lage . ') liess sich aus der Zweitschrift nicht wiederherstellen '
+                 . '(Schreiben gescheitert); gelesen wird vorerst die Zweitschrift.');
+        }
+    }
+    if ($fh) { fclose($fh); }
+    return $da ? $zweit : array();
+}
+
+/**
  * Die Konfiguration lesen.
  *
  * $erzeugen = false bedeutet: NUR lesen. Kein mkdir, kein Zurueckschreiben,
@@ -445,30 +490,8 @@ function fw_config($erzeugen = true)
     $p = fw_paths();
     list($roh, $zustand) = fw_json_lesen_geprueft($p['config']);
 
-    if ($zustand === 'kaputt') {
-        if ($erzeugen) {
-            @rename($p['config'], $p['config'] . '.kaputt');
-            fw_log('Die Konfiguration war unlesbar und liegt jetzt als '
-                 . basename($p['config']) . '.kaputt daneben.');
-        }
-        $zustand = 'fehlt';
-        $roh = array();
-    }
-
-    if ($zustand === 'fehlt') {
-        list($sicher, $zs) = fw_json_lesen_geprueft($p['sicherung']);
-        if ($zs === 'ok') {
-            $roh = $sicher;
-            if ($erzeugen) {
-                if (!is_dir($p['configdir'])) { @mkdir($p['configdir'], 0775, true); }
-                if (fw_json_schreiben($p['config'], $roh, 0600)) {
-                    fw_log('Konfiguration aus der Zweitschrift wiederhergestellt.');
-                } else {
-                    fw_log('Die Konfiguration liess sich aus der Zweitschrift nicht wiederherstellen '
-                         . '(Schreiben gescheitert); gelesen wird vorerst die Zweitschrift.');
-                }
-            }
-        }
+    if ($zustand !== 'ok' || !$roh) {
+        $roh = $erzeugen ? fw_config_heilen() : fw_json_lesen($p['sicherung']);
     }
 
     /* 1.0.27: der Uebergang des Broker-Kennworts nach zugang.json und deren Selbstheilung aus der Zweitschrift - nur
@@ -562,39 +585,50 @@ function fw_config_speichern($cfg, $leere_objekte = false, $lade_behalten = true
 
 /**
  * zugang.json lesen. Rueckgabe: array(Kennwort|null, Zustand), Zustand 'ok' | 'fehlt' | 'kaputt'.
- * Eine Datei ohne den Schluessel broker_pass (auch "{}") ist 'kaputt', nicht leer. Fehlt die Datei und traegt die
- * Zweitschrift das Kennwort (Merkmal: der Schluessel broker_pass als Text), gilt dieses; mit $erzeugen wird es einmal
- * zurueckgeschrieben und das einmal protokolliert (Regeln/05: Selbstheilung nach Inhalt).
+ * Fehlt die Datei oder traegt sie den Schluessel broker_pass nicht als Text (auch leer oder "{}"), gilt das Kennwort
+ * der Zweitschrift, wenn sie eines traegt; mit $erzeugen kommt sie Byte fuer Byte zurueck, eine beschaedigte Datei
+ * liegt danach als zugang.json.kaputt daneben. Ohne brauchbare Zweitschrift: 'fehlt' oder 'kaputt'.
  */
 function fw_zugang_lesen($erzeugen = false)
 {
     $p = fw_paths();
     if ($p['zugang'] === '') { return array(null, 'fehlt'); }
+    $traegt = function ($d) { return isset($d['broker_pass']) && is_string($d['broker_pass']); };
     clearstatcache(true, $p['zugang']);
-    list($d, $z) = fw_json_lesen_geprueft($p['zugang']);
-    if ($z === 'ok') {
-        return (array_key_exists('broker_pass', $d) && is_string($d['broker_pass']))
-            ? array($d['broker_pass'], 'ok') : array(null, 'kaputt');
+    list($d) = fw_json_lesen_geprueft($p['zugang']);
+    if ($traegt($d)) { return array($d['broker_pass'], 'ok'); }
+    $fh = is_file($p['zugang_sicherung']) ? @fopen($p['zugang_sicherung'], 'rb') : false;
+    if ($fh) { flock($fh, $erzeugen ? LOCK_EX : LOCK_SH); }
+    $text = $fh ? (string) stream_get_contents($fh) : '';
+    $s = json_decode($text, true);
+    if (!is_array($s) || !$traegt($s)) {
+        if ($fh) { fclose($fh); }
+        return array(null, is_file($p['zugang']) ? 'kaputt' : 'fehlt');
     }
-    if ($z === 'kaputt' || is_file($p['zugang'])) { return array(null, 'kaputt'); }
-    list($s, $zs) = fw_json_lesen_geprueft($p['zugang_sicherung']);
-    if ($zs !== 'ok' || !array_key_exists('broker_pass', $s) || !is_string($s['broker_pass'])) {
-        return array(null, 'fehlt');
-    }
-    if ($erzeugen && !fw_upgrade_laeuft()) {
-        if (fw_json_schreiben($p['zugang'], array('broker_pass' => $s['broker_pass']), 0600)) {
-            fw_log('zugang.json fehlte und wurde aus der Zweitschrift wiederhergestellt (Broker-Kennwort).');
+    clearstatcache(true, $p['zugang']);
+    list($d) = fw_json_lesen_geprueft($p['zugang']);
+    if ($erzeugen && !$traegt($d) && !fw_upgrade_laeuft()) {
+        $da = is_file($p['zugang']);
+        $schaden = $da && !in_array(preg_replace('/\s+/', '', (string) @file_get_contents($p['zugang'])), array('', '{}', '[]'), true);
+        $lage = $schaden ? 'beschaedigt' : ($da ? 'leer' : 'fehlte');
+        $weg = !$schaden || @rename($p['zugang'], $p['zugang'] . '.kaputt');
+        if ($schaden && $weg) { @chmod($p['zugang'] . '.kaputt', 0600); }
+        if ($weg && fw_text_schreiben($p['zugang'], $text, 0600)) {
+            fw_log('zugang.json (' . $lage . ') aus der Zweitschrift wiederhergestellt (Broker-Kennwort).'
+                 . ($schaden ? ' Die beschaedigte Datei liegt als zugang.json.kaputt daneben.' : ''));
         } else {
-            fw_log('zugang.json fehlt und liess sich aus der Zweitschrift nicht wiederherstellen (Schreiben gescheitert).');
+            fw_log('zugang.json (' . $lage . ') liess sich aus der Zweitschrift nicht wiederherstellen (Schreiben '
+                 . 'gescheitert); gelesen wird vorerst die Zweitschrift.');
         }
     }
+    fclose($fh);
     return array($s['broker_pass'], 'ok');
 }
 
 /**
  * Das geltende Broker-Kennwort: aus zugang.json; solange der Uebergang aussteht (Datei fehlt), aus funkwacht.json.
- * Eine unlesbare zugang.json ergibt '' (fail closed: dann gilt das Kennwort des LoxBerry wie bei leerem Feld) - der
- * Reiter Test zeigt sie rot. Dieselbe Reihenfolge liest bin/fw_mqtt.py.
+ * Eine unlesbare zugang.json ohne Zweitschrift ergibt '' (fail closed: dann gilt das Kennwort des LoxBerry wie bei
+ * leerem Feld) - der Reiter Test zeigt sie rot. Dieselbe Reihenfolge liest bin/fw_mqtt.py.
  */
 function fw_broker_pass($cfg = null)
 {
@@ -625,6 +659,7 @@ function fw_zugang_speichern($pw)
     if (!fw_json_schreiben($p['zugang_sicherung'], $zurueck, 0600)) {
         fw_log('Die Zweitschrift von zugang.json liess sich nicht erneuern; zugang.json selbst ist geschrieben.');
     }
+    if ($pw === '' && is_file($p['zugang'] . '.kaputt')) { @unlink($p['zugang'] . '.kaputt'); }
     return true;
 }
 
@@ -633,8 +668,8 @@ function fw_zugang_speichern($pw)
  * wird danach aus funkwacht.json und ihrer Zweitschrift entfernt. Erst zugang.json schreiben und zuruecklesen, dann
  * funkwacht.json - scheitert ein Schritt, bleibt der Schluessel stehen, und der Mithoerer liest ihn weiter dort; es geht
  * nichts verloren, und der naechste Aufruf versucht es erneut. Traegt zugang.json schon ein nicht leeres Kennwort, gilt
- * dieses (es wurde nach dem Umbau gesetzt), und der alte Schluessel wird nur entfernt. Eine unlesbare zugang.json haelt
- * den Uebergang an. Nicht waehrend einer Aktualisierung (Marke), nie ohne LoxBerry-Wurzel. Die Werte aus der Datei
+ * dieses (es wurde nach dem Umbau gesetzt), und der alte Schluessel wird nur entfernt. Eine unlesbare zugang.json ohne
+ * Zweitschrift haelt den Uebergang an. Nicht waehrend einer Aktualisierung (Marke), nie ohne LoxBerry-Wurzel. Die Werte aus der Datei
  * bleiben, wie sie sind (fw_config_speichern(..., true)), fremde Schluessel auch. Genau eine Protokollzeile, ohne Wert.
  * Aufgerufen aus fw_config() (Lesen mit Schreibrecht, nie vom unangemeldeten Endpunkt) und fw_config_vervollstaendigen()
  * (Waechterstart, postupgrade.sh). Rueckgabe: 'kein' | 'uebernommen' | 'fehler'.
@@ -675,7 +710,7 @@ function fw_zugang_uebergang()
 /**
  * Laeuft gerade eine Aktualisierung? Die Marke legt preupgrade.sh an,
  * postupgrade.sh raeumt sie weg; aelter als 3600 s gilt sie nicht (dieselbe
- * Rechnung wie fw_gesund_fakten(); bin/dienst.sh rechnet mit dem Inhalt).
+ * bin/dienst.sh rechnet mit dem Inhalt).
  */
 function fw_upgrade_laeuft()
 {
@@ -1241,6 +1276,13 @@ function fw_dienst_skript()
     return '';
 }
 
+/** Unter der Update-Marke: der Satz fuer die Seite, sonst ''. */
+function fw_dienst_sperre($befehl = 'restart')
+{
+    $p = fw_paths();
+    return gesund_dienst_sperre($p['home'], $p['plugin'], $befehl);
+}
+
 /**
  * Den Waechter schalten. Rueckgabe: array(ok, Text).
  * Die WIRKUNG wird gemeldet, nicht der Rueckgabewert.
@@ -1250,6 +1292,8 @@ function fw_dienst_schalten($was)
     if (!in_array($was, array('start', 'stop', 'restart'), true)) {
         return array(0, fw_t('DIENST.UNBEKANNT'));
     }
+    $sperre = fw_dienst_sperre($was);
+    if ($sperre !== '') { return array(0, $sperre); }
     $s = fw_dienst_skript();
     if ($s === '') { return array(0, fw_t('DIENST.KEIN_SKRIPT')); }
     $aus = array();
@@ -1365,8 +1409,7 @@ function fw_mqtt_zustand()
     };
     return array(
         'gefunden'  => 1,
-        'autostart' => in_array((string) $hol('Gatewayautostart', 'gatewayautostart'),
-                                array('1', 'true'), true) ? 1 : 0,
+        'autostart' => gesund_autostart($hol('Gatewayautostart', 'gatewayautostart')) ? 1 : 0,
         'udpport'   => (int) $hol('Udpinport', 'udpinport'),
         /* 0 heisst "nicht lesbar" und wird NICHT auf 1 vorbelegt - unbekannt
          * und Fassung 1 sind verschiedene Aussagen. */
@@ -2876,7 +2919,7 @@ function fw_ansage_token_pflegen($cfg = null)
     if ($cfg === null) { $cfg = fw_config(false); }
     list($neu, $her2, $g) = ansage_token_abgleich(fw_tts($cfg), isset($cfg['ansage_token_herkunft']) ? $cfg['ansage_token_herkunft'] : array(), fw_ansage_k());
     if (!$g) { return false; }
-    $cfg = fw_config(false);
+    $cfg = fw_config();
     $cfg['tts'] = $neu;
     $cfg['ansage_token_herkunft'] = $her2;
     if (!fw_config_speichern($cfg)) { return false; }
@@ -3426,62 +3469,16 @@ function fw_v2_haken($cfg = null, $themen = null, $nummern = null)
     return $aus;
 }
 
-/** Die angehakten Datenpunkte aus subscriptions.json (rein): Id => noncached. null = unlesbar. Abschrift ww_v2_abos(). */
+/** Die angehakten Themen des MQTT-Gateways V2 (gesund.php): Thema => Noncached, null = nicht lesbar. */
 function fw_v2_abos($daten)
 {
-    if (!is_array($daten)) {
-        return null;
-    }
-    $liste = array();
-    foreach (array('Subscriptions', 'subscriptions') as $s) {
-        if (isset($daten[$s]) && is_array($daten[$s])) {
-            $liste = $daten[$s];
-            break;
-        }
-    }
-    $abo = array();
-    foreach ($liste as $e) {
-        if (!is_array($e)) {
-            continue;
-        }
-        $id = '';
-        foreach (array('Id', 'id', 'Topic', 'topic') as $k) {
-            if (isset($e[$k]) && is_string($e[$k])) {
-                $id = $e[$k];
-                break;
-            }
-        }
-        if ($id === '') {
-            continue;
-        }
-        $nc = false;
-        foreach (array('Noncached', 'noncached') as $k) {
-            if (isset($e[$k])) {
-                $nc = ($e[$k] === true || in_array(strtolower(trim((string) $e[$k])), array('1', 'true', 'yes', 'on'), true));
-            }
-        }
-        $abo[$id] = $nc;
-    }
-    return $abo;
+    return gesund_abos($daten);
 }
 
-/** Soll gegen Ist (rein): array(1|0, fehlt[], noncached_falsch[], da, soll). Abschrift ww_v2_haken_abgleich(). */
+/** Soll gegen Ist (gesund.php): array(1|0, fehlt, noncached_fehlt, noncached_zu_viel, angehakt, soll). */
 function fw_v2_haken_abgleich(array $soll, array $abo)
 {
-    $fehlt = array();
-    $nc = array();
-    $da = 0;
-    foreach ($soll as $e) {
-        if (!array_key_exists($e['thema'], $abo)) {
-            $fehlt[] = $e['name'];
-            continue;
-        }
-        $da++;
-        if ((bool) $abo[$e['thema']] !== (bool) $e['noncached']) {
-            $nc[] = $e['name'] . ($e['noncached'] ? ' (Noncached fehlt)' : ' (Noncached zu viel)');
-        }
-    }
-    return array(($fehlt || $nc) ? 0 : 1, $fehlt, $nc, $da, count($soll));
+    return gesund_haken_abgleich($soll, $abo);
 }
 
 /**
@@ -3524,14 +3521,17 @@ function fw_v2_haken_lage($cfg = null, $soll = null, $abo = false, $fassung = nu
     if ($abo === null) {
         return array(2, fw_t('PRUEF.V2_UNKLAR'));
     }
-    list($ok, $fehlt, $nc, $da, $zahl) = fw_v2_haken_abgleich($soll, $abo);
+    list($ok, $fehlt, $nc_fehlt, $nc_zuviel, $da, $zahl) = fw_v2_haken_abgleich($soll, $abo);
     $txt = sprintf(fw_t('PRUEF.V2_ZAHL'), $da, $zahl);
     if ($fehlt) {
         $txt .= ' ' . sprintf(fw_t('PRUEF.V2_FEHLT'), implode(', ', array_slice($fehlt, 0, 12))
             . (count($fehlt) > 12 ? ' ...' : ''));
     }
-    if ($nc) {
-        $txt .= ' ' . sprintf(fw_t('PRUEF.V2_NC'), implode(', ', $nc));
+    if ($nc_fehlt) {
+        $txt .= ' ' . gesund_t('HAKEN_NC', gesund_aufzaehlung($nc_fehlt));
+    }
+    if ($nc_zuviel) {
+        $txt .= ' ' . gesund_t('HAKEN_NC_ZUVIEL', gesund_aufzaehlung($nc_zuviel));
     }
     return array($ok, $txt);
 }
@@ -3782,123 +3782,39 @@ function fw_vorlage_befehle()
     return array('VQ_funkwacht_mqtt.xml', bb_vorlage($l, fw_rechnername(), $port));
 }
 
-/* ---------------- Healthcheck (Form Weissware 0.9.44 / BYD 0.9.29) ---------------- */
-
-/**
- * Das Urteil des LoxBerry-Healthchecks (bin/healthcheck), rein. Regeln/03 :73 (3 Fehler, 4 Warnung, 5 in Ordnung,
- * 6 Hinweis), Regeln/04 :809 (geurteilt wird ueber das ALTER, nie ueber eine einzelne Messung).
- * $f: eingerichtet (bool), aktualisierung (bool, Marke .upgrade_laeuft juenger als 1 h), pid (int; 0 = kein Waechter),
- * start_alter_s, mess_alter_s (stand.json des Waechters; -1 = keins), takt_s, sticks, krank, global_aus,
- * mqtt_zeilen (bool, eine Zeile misst ueber MQTT), mithoerer_pid, mqtt_ein, gateway, v2 (array(lage, Text)),
- * bruecke_soll, bruecke_laeuft (bool|null). Rueckgabe array(status, Text); der Text nennt keine Namen, Pfade,
- * Dienste oder Zugangsdaten.
- */
-function fw_gesund_urteil(array $f)
+/** Die Fakten fuer den Healthcheck (gesund.php); schreibt nichts, misst an keinem Stick. */
+function fw_gesund_lage()
 {
-    $f += array('eingerichtet' => false, 'aktualisierung' => false, 'pid' => 0, 'start_alter_s' => -1,
-                'mess_alter_s' => -1, 'takt_s' => 60, 'sticks' => 0, 'krank' => 0, 'global_aus' => false,
-                'mqtt_zeilen' => false, 'mithoerer_pid' => 0, 'mqtt_ein' => false, 'gateway' => array(),
-                'v2' => array(null, ''), 'bruecke_soll' => false, 'bruecke_laeuft' => null);
-    if (!$f['eingerichtet']) {
-        return array(6, 'nicht eingerichtet - im Reiter Einstellungen eine Zeile ausfuellen (Name, Art, Pfad)');
-    }
-    if ($f['aktualisierung'] && (int) $f['pid'] <= 0) {
-        return array(6, 'Aktualisierung laeuft - der Waechter startet danach von selbst');
-    }
-    $befunde = array();
-    $status = 5;
-    $setze = function ($s, $t) use (&$status, &$befunde) {
-        if ($s < $status) {
-            $status = $s;
-        }
-        $befunde[] = $t;
-    };
-    $takt = max(15, (int) $f['takt_s']);
-    $grenze = max(600, 3 * $takt);
-    $pid = (int) $f['pid'];
-    $a = (int) $f['mess_alter_s'];
-    if ($pid <= 0) {
-        $setze(3, 'Waechter laeuft nicht (der Minutentakt startet ihn neu; bleibt es so, Reiter Logdateien)');
-    } elseif ($a < 0) {
-        $s0 = (int) $f['start_alter_s'];
-        if ($s0 >= 0 && $s0 > $grenze) {
-            $setze(3, sprintf('Waechter laeuft seit %d min, hat aber noch nie gemessen', (int) round($s0 / 60)));
-        } else {
-            $setze(4, 'Waechter laeuft, hat aber noch keine Messung abgelegt');
-        }
-    } elseif ($a > $grenze) {
-        $setze(3, sprintf('letzte Messung vor %d min (erwartet hoechstens %d min)', (int) round($a / 60),
-            (int) round($grenze / 60)));
-    }
-    if ((int) $f['krank'] > 0) {
-        $setze(4, sprintf('%d von %d ueberwachten Zeilen gestoert', (int) $f['krank'], (int) $f['sticks']));
-    }
-    if ($f['mqtt_zeilen'] && (int) $f['mithoerer_pid'] <= 0) {
-        $setze(4, 'eine Zeile misst ueber MQTT, aber der MQTT-Mithoerer laeuft nicht');
-    }
-    if ($f['mqtt_ein']) {
-        $gw = is_array($f['gateway']) ? $f['gateway'] : array();
-        if (empty($gw['gefunden']) || empty($gw['udpport'])) {
-            $setze(4, 'MQTT eingeschaltet, aber kein MQTT-Gateway mit UDP-Eingang eingerichtet - es wird nichts gesendet');
-        } elseif (empty($gw['autostart'])) {
-            $setze(4, 'MQTT eingeschaltet, aber das MQTT-Gateway steht nicht auf Autostart');
-        }
-    }
-    if (is_array($f['v2']) && isset($f['v2'][0]) && $f['v2'][0] === 0) {
-        $setze(4, 'Gateway V2: ' . (isset($f['v2'][1]) ? (string) $f['v2'][1] : ''));
-    }
-    if ($f['bruecke_soll'] && $f['bruecke_laeuft'] === false) {
-        $setze(4, 'Befehle ueber MQTT eingeschaltet, aber die Befehlsbruecke steht');
-    }
-    if (!$befunde) {
-        return array(5, sprintf('in Ordnung - Waechter misst, %d Zeile(n) ueberwacht, letzte Messung vor %d s%s',
-            (int) $f['sticks'], max(0, $a), $f['global_aus'] ? ', Heilen ist ausgeschaltet (nur melden)' : ''));
-    }
-    return array($status, implode('; ', $befunde));
-}
-
-/** Die Fakten des Healthchecks - nur lesend: kein Netz, kein Broker, kein Protokoll, keine Datei geschrieben. */
-function fw_gesund_fakten(array $cfg)
-{
-    clearstatcache();
     $p = fw_paths();
-    $jetzt = time();
-    $f = array();
-    $f['eingerichtet'] = (bool) fw_eingerichtet($cfg);
-    $marke = $p['datadir'] !== '' ? $p['datadir'] . '.upgrade_laeuft' : '';
-    $f['aktualisierung'] = $marke !== '' && is_file($marke) && ($jetzt - (int) @filemtime($marke)) < 3600;
-    $f['pid'] = (int) fw_dienst_pid();
-    $pf = $p['datadir'] . '/dienst.pid';
-    $f['start_alter_s'] = ($f['pid'] > 0 && is_file($pf)) ? max(0, $jetzt - (int) @filemtime($pf)) : -1;
-    $f['mess_alter_s'] = (int) fw_alter();
-    $f['takt_s'] = isset($cfg['takt']) ? (int) $cfg['takt'] : 60;
-    $sticks = 0;
-    $mqtt_zeilen = false;
-    foreach ((isset($cfg['geraete']) && is_array($cfg['geraete']) ? $cfg['geraete'] : array()) as $g) {
-        if (!is_array($g) || trim((string) (isset($g['name']) ? $g['name'] : '')) === '' || empty($g['aktiv'])) {
-            continue;
+    $cfg = fw_config(false);
+    $bereit = (bool) fw_eingerichtet($cfg);
+    $laeuft = (int) fw_dienst_pid() > 0;
+    $alter = (int) fw_alter();
+    $b = array();
+    if (!$bereit) {
+        $b[] = gesund_b_einrichten(fw_t('GESUND.ZEILE'));
+    } else {
+        $b[] = gesund_b_dienst(true, $laeuft);
+        if ($laeuft) {
+            $takt = max(15, isset($cfg['takt']) ? (int) $cfg['takt'] : 60);
+            $b[] = $veraltet = gesund_b_alter('MESSUNG', $alter, max(600, 3 * $takt), null, gesund_dateialter($p['datadir'] . '/dienst.pid'));
+            $st = fw_stand();
+            $krank = isset($st['krank']) && is_numeric($st['krank']) ? (int) $st['krank'] : 0;
+            if ($krank > 0 && $veraltet === null) { $b[] = array(4, sprintf(fw_t('GESUND.GESTOERT'), $krank)); }
         }
-        $sticks++;
-        if ((isset($g['art']) && $g['art'] === 'mqtt') || (isset($g['art2']) && $g['art2'] === 'mqtt')) {
-            $mqtt_zeilen = true;
+        foreach (isset($cfg['geraete']) && is_array($cfg['geraete']) ? $cfg['geraete'] : array() as $g) {
+            if ($laeuft && is_array($g) && !empty($g['name']) && !empty($g['aktiv'])
+                    && ((isset($g['art']) && $g['art'] === 'mqtt') || (isset($g['art2']) && $g['art2'] === 'mqtt'))
+                    && (int) fw_mithoerer_pid() <= 0) {
+                $b[] = array(4, fw_t('GESUND.MITHOERER'));
+                break;
+            }
         }
     }
-    $f['sticks'] = $sticks;
-    $f['mqtt_zeilen'] = $mqtt_zeilen;
-    $f['mithoerer_pid'] = $mqtt_zeilen ? (int) fw_mithoerer_pid() : 0;
-    $st = fw_stand();
-    $f['krank'] = ($f['pid'] > 0 && isset($st['krank']) && is_numeric($st['krank'])) ? (int) $st['krank'] : 0;
-    $f['global_aus'] = !empty($cfg['global_aus']);
-    $f['mqtt_ein'] = !empty($cfg['mqtt_ein']);
-    $f['gateway'] = fw_mqtt_zustand();
-    $f['v2'] = fw_v2_haken_lage($cfg);
-    $f['bruecke_soll'] = !empty($cfg['befehle_mqtt_ein']);
-    $f['bruecke_laeuft'] = null;
-    if ($f['bruecke_soll'] && fw_bruecke_laden()) {
-        $l = fw_bruecke_lage();
-        $f['bruecke_laeuft'] = $l[0] === true;
-    }
-    return $f;
+    $mqtt = !empty($cfg['mqtt_ein']);
+    return array('bereit' => $bereit, 'befunde' => $b,
+        'gut' => gesund_gut('MESSUNG', $alter, !empty($cfg['global_aus']) ? fw_t('GESUND.NUR_MELDEN') : ''),
+        'mqtt' => $mqtt ? 'udp' : '', 'haken' => $mqtt ? fw_v2_haken($cfg) : null);
 }
 
 /**

@@ -242,6 +242,12 @@ dienste() {
     } | sort -un
 }
 
+# $1 = PID-Datei, $2 = gefundene Nummern. Das Alter der Datei ist die Laufzeit, deshalb nur bei anderer Nummer schreiben.
+pid_merken() {
+    fw_erste=$(printf '%s\n' "$2" | head -n 1)
+    [ "$(cat "$1" 2>/dev/null)" = "$fw_erste" ] || echo "$fw_erste" > "$1" 2>/dev/null
+}
+
 # $1 = PID-Datei, $2 = Skriptname
 laeuft_p() {
     [ -n "$(dienste "$1" "$2")" ]
@@ -355,7 +361,7 @@ case "$1" in
         if upgrade_laeuft; then
             # Kein Fehler: der Takt darf sich nicht beschweren, und
             # postinstall.sh startet gleich selbst.
-            echo "Eine Aktualisierung laeuft - es wird nichts gestartet."
+            echo "Eine Aktualisierung dieses Plugins laeuft - jetzt wird nichts gestartet. Lief der Dienst vorher und wurde er seitdem nicht angehalten, startet ihn die Installation am Ende selbst; sonst danach erneut starten."
             exit 0
         fi
         RC=0
@@ -365,7 +371,7 @@ case "$1" in
         # eine Falschaussage. Laufen zwei, stehen beide da.
         WLAUF=$(dienste "$WPID" funkwacht_dienst.py)
         if [ -n "$WLAUF" ]; then
-            printf '%s\n' "$WLAUF" | head -n 1 > "$WPID" 2>/dev/null
+            pid_merken "$WPID" "$WLAUF"
             echo "Funkwacht laeuft bereits (PID $(printf '%s' "$WLAUF" | tr '\n' ' '))."
         elif start_p "$WPID" funkwacht_dienst.py dienst.out; then
             echo "Funkwacht gestartet (PID $(cat "$WPID"))."
@@ -377,7 +383,7 @@ case "$1" in
         if mithoerer_noetig; then
             MLAUF=$(dienste "$MPID" fw_mqtt.py)
             if [ -n "$MLAUF" ]; then
-                printf '%s\n' "$MLAUF" | head -n 1 > "$MPID" 2>/dev/null
+                pid_merken "$MPID" "$MLAUF"
                 echo "Mithoerer laeuft bereits (PID $(printf '%s' "$MLAUF" | tr '\n' ' '))."
             elif start_p "$MPID" fw_mqtt.py mithoerer.out; then
                 echo "Mithoerer gestartet (PID $(cat "$MPID"))."
@@ -406,6 +412,10 @@ case "$1" in
         exit $RC
         ;;
     restart)
+        if upgrade_laeuft; then
+            echo "Eine Aktualisierung dieses Plugins laeuft - der Dienst wurde nicht angefasst. Lief er vorher und wurde er seitdem nicht angehalten, startet ihn die Installation am Ende selbst; sonst danach erneut starten."
+            exit 0
+        fi
         "$0" stop
         "$0" start
         ;;

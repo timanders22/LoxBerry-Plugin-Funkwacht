@@ -215,24 +215,21 @@ def log(zeile):
 def kennwort_lesen(c: dict) -> str:
     """Das eigene Broker-Kennwort (seit 1.0.27, Entscheidung des Hausherrn 18.11.2026): aus zugang.json (0600).
 
-    Dieselbe Reihenfolge wie fw_broker_pass() in fw_lib.php: liegt zugang.json da, gilt sie - eine unlesbare Datei
-    oder eine ohne Kennwort ergibt "" (dann gilt wie bei leerem Feld das Kennwort des LoxBerry; der Reiter Test zeigt
-    sie rot). Fehlt sie, gilt ihre Zweitschrift neben dem Konfigordner, sonst - solange der Uebergang aussteht -
-    broker_pass aus funkwacht.json. Das Kennwort wird nie protokolliert und nie veraendert (U7).
+    Dieselbe Reihenfolge wie fw_broker_pass() in fw_lib.php: zugang.json; traegt sie kein Kennwort (fehlt, leer,
+    unlesbar), ihre Zweitschrift neben dem Konfigordner. Traegt auch die keines, ergibt eine vorhandene zugang.json ""
+    (dann gilt wie bei leerem Feld das Kennwort des LoxBerry; der Reiter Test zeigt sie rot), eine fehlende - solange
+    der Uebergang aussteht - broker_pass aus funkwacht.json. Das Kennwort wird nie protokolliert und nie veraendert (U7).
     """
     p = pfade()
     z = p.get("zugang") or ""
+    for datei in (z, p.get("zugang_sicherung") or ""):
+        if datei and os.path.isfile(datei):
+            w = json_lesen(datei, {}).get("broker_pass")
+            if isinstance(w, str):
+                return w
     if z and os.path.exists(z):
-        w = json_lesen(z, {}).get("broker_pass")
-        if isinstance(w, str):
-            return w
         log("zugang.json ist unlesbar oder traegt kein Kennwort - es gilt das Kennwort des LoxBerry.")
         return ""
-    zs = p.get("zugang_sicherung") or ""
-    if zs and os.path.isfile(zs):
-        w = json_lesen(zs, {}).get("broker_pass")
-        if isinstance(w, str):
-            return w
     w = c.get("broker_pass")
     return w if isinstance(w, str) else ""
 

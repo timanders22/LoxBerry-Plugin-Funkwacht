@@ -279,7 +279,7 @@ def config() -> dict:
     c, zustand = json_lesen(pfade()["config"], {})
     if zustand == "kaputt":
         log("Die Konfiguration ist unlesbar. Es wird NICHTS geprueft und "
-            "nichts geheilt, bis sie in der Oberflaeche neu gespeichert wurde.",
+            "nichts geheilt, bis die Seite des Plugins geoeffnet oder neu gespeichert wurde.",
             "config_kaputt")
         c = {}
     if not isinstance(c, dict):
@@ -1107,6 +1107,10 @@ _gesendet = {}
 _voll_naechster = 0.0
 
 
+def fw_autostart(w):
+    return w is None or str(w).strip().lower() in ("", "1", "true", "yes", "on", "enabled", "enable", "check", "checked", "select", "selected")
+
+
 def mqtt_senden(paare, praefix):
     global _voll_naechster
     g, _ = json_lesen(pfade()["general"], {})
@@ -1116,8 +1120,7 @@ def mqtt_senden(paare, praefix):
         log("MQTT: kein UDP-Eingangsport in der general.json - nichts gesendet.",
             "mqtt_kein_port")
         return False
-    autostart = str(m.get("Gatewayautostart") or m.get("Autostart") or "") in ("1", "true", "True")
-    if not autostart:
+    if not fw_autostart(m.get("Gatewayautostart", m.get("gatewayautostart"))):
         log("MQTT: das Gateway steht nicht auf Autostart (System, MQTT Gateway). "
             "Es wird gesendet, aber vermutlich hoert niemand zu.", "mqtt_aus")
     jetzt = time.time()

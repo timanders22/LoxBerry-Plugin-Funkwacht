@@ -17,6 +17,8 @@
 # [upgrade_daten] upgrade_daten.sh (neben diesem Skript) den ganzen Datenordner.
 UPGD_ORDNER="$3"; UPGD_WURZEL="$5"
 [ -f "$(dirname "$0")/upgrade_daten.sh" ] || { echo "<FAIL> Der Baustein upgrade_daten.sh fehlt neben $(basename "$0") - das Paket ist unvollstaendig, nichts angefasst."; exit 2; }
+# [upgrade_daten] Einstellungen und Dienstmerker festhalten; nach einem abgebrochenen Update zuerst dessen Stand herstellen.
+. "$(dirname "$0")/upgrade_daten.sh" && upgrade_daten_anfang "$UPGD_ORDNER" "$UPGD_WURZEL" "$(dirname "$0")"
 
 ARGV3=$3
 ARGV5=$5
@@ -231,7 +233,9 @@ if [ -d "$PDATA" ] && mkdir -p "$NEU" 2>/dev/null; then
         fi
     fi
 fi
-if [ -e "$BEST" ] || [ -L "$BEST" ]; then
+if [ -d "$BEST" ] && [ ! -d "$PDATA" ]; then
+    echo "<INFO> Der Datenordner fehlt - die Sicherung $BEST aus dem abgebrochenen Update bleibt und wird eingespielt."
+elif [ -e "$BEST" ] || [ -L "$BEST" ]; then
     rm -rf "$BEST" 2>/dev/null
     if [ -e "$BEST" ] || [ -L "$BEST" ]; then
         echo "<WARNING> Die Sicherung $BEST aus einem frueheren Vorgang liess sich nicht"
