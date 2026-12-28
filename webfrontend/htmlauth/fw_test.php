@@ -287,6 +287,10 @@ function fw_probe_mithoerer()
     if (!$pid) {
         return array(false, fw_klartext('TEST.P_MITH_STEHT'));
     }
+    $weg = fw_mithoerer_getrennt();
+    if ($weg > 0) {
+        return array(false, sprintf(fw_klartext('GESUND.GETRENNT'), gesund_dauer($weg)));
+    }
     $stand = fw_json_lesen(fw_paths()['mqttstand']);
     /* M3 (Pruefung 29.09.2026): der Mithoerer legt seine abonnierte Liste
      * unter #abonniert ab; hier wird sie gegen die Konfiguration gehalten,
@@ -294,7 +298,7 @@ function fw_probe_mithoerer()
      * ankam - ein geaendertes, nie abonniertes Thema hiess "kein Befund". */
     $abo = isset($stand['#abonniert']) && is_array($stand['#abonniert'])
         ? array_map('strval', $stand['#abonniert']) : null;
-    unset($stand['#letztes'], $stand['#abonniert']);
+    unset($stand['#letztes'], $stand['#abonniert'], $stand['#hoert_seit'], $stand['#getrennt_seit']);
     $still = array();
     $soll = array();
     foreach (fw_geraete() as $nr => $g) {

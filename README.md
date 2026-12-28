@@ -4,10 +4,25 @@
 Merkt, wenn ein Stick verstummt, weckt ihn in Stufen wieder auf — und misst
 nach, ob es geholfen hat.
 
-Version 1.0.36 · LoxBerry ab 3.0 · PHP 7.4 und 8.x · Python 3 mit paho-mqtt
+Version 1.0.37 · LoxBerry ab 3.0 · PHP 7.4 und 8.x · Python 3 mit paho-mqtt
 (Debian-Paket, über `dpkg/apt`)
 
 ---
+
+## Neu in 1.0.37
+
+- **Berichtigt – Fehlmeldungen nach einem Neustart:** Kurz nach einem Neustart des LoxBerry ist jede Protokolldatei alt und jedes MQTT-Thema leer; das Plugin meldete deshalb gesunde Sticks als gestört und kurz darauf als wieder in Ordnung. Jetzt meldet es eine Störung frühestens fünf Minuten nach dem Start und erst, wenn der Stick seitdem länger als „Stumm bis“ schweigt.
+- **Berichtigt – Fehlmeldung und Heilversuch nach einer Aktualisierung:** Während einer Aktualisierung hört niemand zu, und ein Stick der Art MQTT galt danach zu Unrecht als verstummt. Er wird jetzt erst beurteilt, wenn der Mithörer so lange zugehört hat, wie „Stumm bis“ angibt. Das gilt auch, wenn der Broker ausfällt, wenn er die Anmeldung abweist und wenn sich die Uhr des LoxBerry nach dem Hochfahren um Stunden vorstellt.
+- Hat der Mithörer länger als zehn Minuten keine Verbindung zum Broker, nennen es der Healthcheck und der Reiter *Test*. So lange bleibt das Plugin zu den Sticks der Art MQTT still.
+- **Berichtigt – falsche Entwarnung nach einem Heilversuch:** Die Erholungszeit nach einem Heilversuch zählte als Genesung, und auf „Gestört“ folgte „Wieder in Ordnung“ und erneut „Gestört“. Jetzt kommt eine Störung einmal und die Entwarnung erst, wenn der Stick sich wirklich meldet.
+- **Berichtigt – abgeschaltete Sticks:** Wer einen gestörten Stick abschaltet oder seine Zeile leert, bekommt keine Meldung „Wieder in Ordnung“ mehr. Dasselbe gilt, wenn in der Zeile eines gestörten Sticks ein anderer eingetragen wird. Wer einen gestörten Stick nur umbenennt, bekommt die Störung noch einmal unter dem neuen Namen. Rückt ein gestörter Stick in eine andere Zeile, bleibt er gemeldet: Es kommt keine zweite Meldung, und die Entwarnung kommt einmal. Während der Wartung wird weder eine Störung noch eine Entwarnung gemeldet; was danach noch gilt, kommt nach ihrem Ende.
+- Antwortet eine Adresse, ein Dienst oder ein Container bei einer einzelnen Messung nicht, ist das noch keine Meldung; erst die zweite Messung in Folge zählt. Ein neu eingetragener Stick der Art MQTT hat dafür so lange Zeit, wie „Stumm bis“ angibt.
+- Kommt eine zweite Meldung hinzu, während die erste noch gesprochen wird, geht sie jetzt gleich danach hinaus. Bisher blieb sie bis zum nächsten Anlass liegen; war die Störung dann schon vorbei, ging sie trotzdem noch hinaus und die Entwarnung fehlte. Eine erledigte Störung wird nicht mehr nachgereicht.
+- Der Healthcheck des LoxBerry nennt dieselben Störungen, die auch gemeldet sind.
+- **Speicherkarte voll oder schreibgeschützt:** Ein verstummter Stick wird auch dann nur einmal gemeldet, die Entwarnung kommt einmal, und es bleibt bei den eingestellten Heilversuchen. Bisher meldete und heilte der Wächter in jedem Durchlauf von neuem oder schwieg beim nächsten Ausfall.
+- **Ansagen und SignalBot:** Tritt dieselbe Störung nach einer Entwarnung bald wieder ein und hält an, kommt die zweite Meldung, sobald die Sperre vorbei ist (SignalBot 60 Minuten, Ansage nach „Dieselbe Ansage höchstens einmal in“); bisher blieb sie aus. Ist der MQTT-Broker gerade nicht erreichbar, wird die Entwarnung über SignalBot nachgereicht, sobald er wieder da ist; bisher ging sie verloren. Wird eine Meldung eingeschaltet, während die Störung schon besteht, kommt sie nach der üblichen Wartezeit einmal; bisher blieb sie aus. Wer die Ansage ausschaltet, während eine Meldung noch auf das Ende der Sperre wartet, bekommt sie über SignalBot, sofern das eingeschaltet ist.
+- **Healthcheck bei voller oder gesperrter Speicherkarte:** Lassen sich Daten- oder Konfigurationsordner des Plugins nicht beschreiben, nennt der Healthcheck das jetzt als Warnung.
+- **LoxBerry-Benachrichtigung geht nicht mehr verloren:** Nimmt der Webserver des LoxBerry sie gerade nicht an, etwa kurz nach einem Stromausfall, versucht es das Plugin später erneut.
 
 ## Neu in 1.0.36
 
@@ -719,7 +734,11 @@ Hand**, der wirklich schaltet und danach nachmisst.
 
 Beim **Wechsel** des Befundes — und mit Entwarnung — geht eine Meldung ins
 LoxBerry-Benachrichtigungszentrum und wahlweise an SignalBot. Eine Meldung je
-Minute wäre keine Meldung, sondern Rauschen.
+Minute wäre keine Meldung, sondern Rauschen. Keine Meldung kommt kurz nach
+einem Start (frühestens nach fünf Minuten, und erst, wenn der Stick seitdem
+länger als „Stumm bis“ schweigt), während der Wartung und für einen Stick ohne
+den Haken *beobachten*. Die Erholung nach einem Heilversuch ist keine
+Entwarnung. Der Healthcheck zählt dieselben Störungen, die gemeldet sind.
 
 Der Reiter *Logdateien* führt außerdem eine **Ereignisliste** mit Zeitpunkten
 und ein **Balkenbild der Heilversuche je Tag** über dreißig Tage. Die
@@ -751,6 +770,12 @@ kann den Broker stören, den er überwacht.
 
 Die Zugangsdaten sind **leer richtig**: dann gelten die, die LoxBerry für
 seinen Broker führt.
+
+Ohne Verbindung zum Broker hört niemand zu: Ein Stick der Art „MQTT“ wird dann
+nicht beurteilt, also weder gemeldet noch geheilt. Nach jeder neuen Verbindung
+muss der Mithörer erst so lange zugehört haben, wie „Stumm bis“ angibt. Fehlt
+die Verbindung länger als zehn Minuten, steht das im Healthcheck und im Reiter
+*Test*.
 
 ## Rechte
 

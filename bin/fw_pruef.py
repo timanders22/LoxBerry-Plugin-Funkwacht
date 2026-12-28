@@ -99,6 +99,9 @@ SPERREN = ("", "anlaufzeit", "nachtruhe", "wartung", "global_aus")
 # der Haken "lernen" gesetzt ist UND danach noch eine andere Stufe kommt.
 TAUB_AB = 10
 
+# So lange nach dem Systemstart wird mindestens keine neue Stoerung gemeldet, auch ohne Anlaufschonzeit.
+MELD_ANLAUF = 300
+
 # D5 (Pruefung 29.09.2026): Einheiten, die das Plugin nie neu startet -
 # DIESELBE Liste wie FW_EINHEIT_TABU in webfrontend/html/fw_lib.php. Ein
 # Eintrag mit * am Ende gilt als Anfang des Namens. Die sudo-Regel
@@ -440,7 +443,8 @@ def entscheiden(g: dict, alter_s, verlauf: list, bisher: int, jetzt: float,
     """Der ganze Entschluss in einem Aufruf.
 
     schonzeit  kurz nach dem Systemstart ist jede Datei alt und jedes Thema
-               leer - dann wird gemeldet und nicht geheilt.
+               leer, kurz nach dem Start des Mithoerers jedes Thema alt -
+               dann wird nicht geheilt.
     sperre     Nachtruhe, Wartung oder der globale Aus-Schalter. Der Dienst
                rechnet sie aus, weil dafuer eine Uhr noetig ist.
 
@@ -509,6 +513,66 @@ def alarm_wert(eintraege) -> int:
         if not e.get("ok") and not e.get("aktion"):
             return 1
     return 0
+
+
+# ======================================================================
+# Melden
+# ======================================================================
+
+def meld_flanke(e: dict, gestoert: bool, frist: float, jetzt: float, luecke: float = 600) -> tuple:
+    """Wie meld_flanke() in meldung.php: (neuer Stand, "stoerung" | "wieder" | "nichts").
+
+    e: z gestoert 0/1, s Beginn, g gemeldet 0/1, t zuletzt beobachtet. Es zaehlt nur beobachtete Zeit:
+    liegen zwei Aufrufe mehr als luecke Sekunden auseinander, beginnt die Frist neu.
+    """
+    jetzt = int(jetzt)
+    if not gestoert:
+        if not e["z"]:
+            return e, "nichts"
+        return {"z": 0, "s": jetzt, "g": 0}, "wieder" if e["g"] else "nichts"
+    if not e["z"]:
+        e = {"z": 1, "s": jetzt, "g": 0, "t": jetzt}
+    if e["g"]:
+        return e, "nichts"
+    t = e.get("t", 0)
+    if jetzt < t or jetzt < e["s"] or jetzt - t > luecke:
+        e = dict(e, s=jetzt)
+    if jetzt - e["s"] >= frist:
+        return {"z": 1, "s": e["s"], "g": 1}, "stoerung"
+    return dict(e, t=jetzt), "nichts"
+
+
+def haengt_an_mqtt(g: dict, a1, a2, jetzt: float) -> bool:
+    """Waere der Stick gesund, haette sein MQTT-Thema gerade gesprochen?"""
+    b1 = 0.0 if g["art"] == "mqtt" else a1
+    if not g["art2"]:
+        return bool(gesund(g, b1, jetzt)[0])
+    return bool(gesund(g, alter_verbinden(b1, 0.0 if g["art2"] == "mqtt" else a2, g["verkn"]), jetzt)[0])
+
+
+def meld_urteil(e: dict, g: dict, entschluss: dict, an_mqtt: bool, laufzeit: float, hoerzeit: float,
+                anlauf: float, takt: float, jetzt: float) -> tuple:
+    """Was wird gemeldet? Rueckgabe wie meld_flanke().
+
+    laufzeit   Sekunden seit dem Systemstart, hoerzeit Sekunden, die der Mithoerer schon zuhoert.
+    Ein Alter beweist nur so viel Stille, wie jemand haette hoeren koennen; "nie gesehen" braucht mindestens
+    zwei Messungen, bei MQTT ein ganzes Hoechstalter, in dem der Mithoerer zuhoerte.
+    """
+    grund = entschluss["grund"]
+    if grund == "aus":
+        return {"z": 0, "s": int(jetzt), "g": 0}, "nichts"
+    if grund in ("erholung", "zeitsprung"):
+        return e, "nichts"
+    if entschluss["ok"]:
+        return meld_flanke(e, False, 0, jetzt)
+    if laufzeit < max(anlauf, MELD_ANLAUF):
+        return e, "nichts"
+    frist = 0
+    if grund == "nie_gesehen":
+        frist = 1 if not an_mqtt else g["hoechstalter"] if hoerzeit >= g["hoechstalter"] else float("inf")
+    elif laufzeit < g["hoechstalter"] or (an_mqtt and hoerzeit < g["hoechstalter"]):
+        return e, "nichts"
+    return meld_flanke(e, True, frist, jetzt, max(600, 3 * takt))
 
 
 def im_fenster_zaehlen(verlauf, jetzt: float, sekunden: float) -> int:
@@ -845,6 +909,37 @@ def selbsttest() -> tuple:
        entscheiden(g, 900, [], 0, jetzt, letzter_versuch=jetzt - 60)["grund"], "erholung")
     pr("danach wird wieder geurteilt",
        entscheiden(g, 900, [], 0, jetzt, letzter_versuch=jetzt - 200)["aktion"], 1)
+
+    # ---------- Melden ----------
+    def folge(schritte, e=None, gg=g):
+        e = e or {"z": 0, "s": 0, "g": 0}
+        aus = []
+        for t, ent, an, lauf, hoer in schritte:
+            e, tat = meld_urteil(e, gg, ent, an, lauf, hoer, 300, 60, t)
+            aus.append(tat)
+        return aus
+    alt = {"ok": 0, "grund": "veraltet"}
+    nie = {"ok": 0, "grund": "nie_gesehen"}
+    gut = {"ok": 1, "grund": "frisch"}
+    ruht = {"ok": 1, "grund": "erholung"}
+    pr("im Anlauf wird nichts gemeldet, danach einmal",
+       folge([(0, alt, False, 60, 9999), (240, alt, False, 300, 9999), (300, alt, False, 360, 9999)]),
+       ["nichts", "stoerung", "nichts"])
+    pr("die Erholung ist keine Genesung",
+       folge([(0, alt, False, 9999, 9999), (60, ruht, False, 9999, 9999), (180, alt, False, 9999, 9999),
+              (240, gut, False, 9999, 9999)]), ["stoerung", "nichts", "nichts", "wieder"])
+    pr("eine einzelne Messung ohne Antwort genuegt nicht",
+       folge([(0, nie, False, 9999, 9999), (60, gut, False, 9999, 9999), (120, nie, False, 9999, 9999),
+              (180, nie, False, 9999, 9999)]), ["nichts", "nichts", "nichts", "stoerung"])
+    pr("ein stilles MQTT-Thema zaehlt erst nach einem Hoechstalter Zuhoeren",
+       folge([(0, alt, True, 9999, 10), (300, alt, True, 9999, 310)]), ["nichts", "stoerung"])
+    pr("ein nie gesehenes MQTT-Thema zaehlt nicht, solange der Mithoerer keine Verbindung hat",
+       folge([(t, nie, True, 9999, max(0, t - 600)) for t in range(0, 960, 300)]), ["nichts"] * 3 + ["stoerung"])
+    pr("ein abgeschalteter Stick meldet nichts",
+       folge([(0, {"ok": 1, "grund": "aus"}, False, 9999, 9999)], {"z": 1, "s": 0, "g": 1}), ["nichts"])
+    pr("USB fehlt UND MQTT still haengt nicht am Mithoerer",
+       [haengt_an_mqtt(dict(g, art="usb", art2="mqtt", verkn="und"), a, 900, jetzt) for a in (None, 0.0)],
+       [False, True])
 
     # ---------- Eingaben geradebiegen ----------
     b = geraet_geradebiegen({"name": " Stick ", "hoechstalter": "abc", "ruhe_s": -5,

@@ -67,8 +67,9 @@ $fw_schwere = isset($argv[1]) && preg_match('/^[0-9]+$/', (string) $argv[1])
     ? (int) $argv[1] : 4;
 if ($fw_schwere < 1 || $fw_schwere > 7) { $fw_schwere = 4; }
 
+$fw_wartende = isset($argv[1]) && $argv[1] === '--wartende';     // was der Webserver nicht annahm
 $fw_text = isset($argv[2]) ? (string) $argv[2] : '';
-if (trim($fw_text) === '') {
+if (!$fw_wartende && trim($fw_text) === '') {
     fwrite(STDERR, "Kein Text angegeben.\n");
     exit(1);
 }
@@ -85,11 +86,16 @@ if (!function_exists('notify_ext')) {
     exit(1);
 }
 
-notify_ext(array(
+require_once $fw_home . '/webfrontend/html/plugins/' . $fw_paket . '/meldung.php';
+$fw_ok = meld_glocke($fw_wartende ? null : array(
     'PACKAGE'  => $fw_paket,
     'NAME'     => 'Funkwacht',
     'MESSAGE'  => $fw_text,
     'SEVERITY' => $fw_schwere,
-));
+), $fw_home . '/data/plugins/' . $fw_paket);
+if (!$fw_ok) {
+    fwrite(STDERR, "Der Webserver des LoxBerry hat die Benachrichtigung nicht angenommen.\n");
+    exit(1);
+}
 
 exit(0);

@@ -3,6 +3,8 @@
  * Funkwacht - Ansage auf Zuruf des Waechters (Nr. 36 b, Stufe 2, seit 1.0.11)
  *
  * Aufruf:  php fw_ansage.php    mit {"anlass": "gestoert"|"wieder", "nr": <Zeile>, "name": "<Stick>"}
+ *          (dazu "haelt": 1, solange eine schon gemeldete Stoerung anhaelt - nachgeholt wird dann, was in die Sperre fiel)
+ *          oder {"anlass": "an"}: Spraeche eine Stoerung (Ausgabeart, Haken, eingerichtetes Ziel)? 0 ja, 3 nein. Der Auftrag kommt
  *          auf der STANDARDEINGABE - nie auf der Kommandozeile, dort stuende der Name in der Prozessliste.
  * Antwort: eine Zeile ANSAGE;... (ASCII, ohne Text und Token). Rueckgabewert 0 gesendet, 1 gescheitert,
  *          3 nichts gesendet ohne Fehler (Ausgabeart aus, Anlass abgewaehlt, Wiederholsperre), 2 Aufruf falsch.

@@ -326,6 +326,8 @@ class Mithoerer:
     schliessen, .stand, .empfangen), damit main() unveraendert bleibt.
     """
 
+    getrennt_seit = 0                # ueber alle Versuche dieses Prozesses, 0 = verbunden
+
     def __init__(self, zug, muster, keepalive=60, schreiben=True):
         self.zug = zug
         self.muster = list(muster)
@@ -339,6 +341,7 @@ class Mithoerer:
         self.schreiben = schreiben
         self.stand = self.stand_laden() if schreiben else {}
         self.geaendert = True        # #abonniert einmal ablegen (M3)
+        self.hoert_seit = 0          # seit wann ununterbrochen verbunden und abonniert
         self.empfangen = 0
         self.verbunden = False
         self.abbruch = None          # Grund, der kein Warten heilt
@@ -385,6 +388,8 @@ class Mithoerer:
             # ihres eigenen Fehlers.
             for m in self.muster:
                 self.klient.subscribe(m)
+            self.hoert_seit = int(time.time())
+            self.geaendert = True
 
         def bei_nachricht(_c, _u, m):
             jetzt = time.time()
@@ -408,6 +413,8 @@ class Mithoerer:
 
         def bei_trennung(*_a, **_k):
             self.verbunden = False
+            self.hoert_seit = 0
+            self.geaendert = True
 
         self.klient.on_connect = bei_verbindung
         self.klient.on_message = bei_nachricht
@@ -465,6 +472,13 @@ class Mithoerer:
             if isinstance(letztes, str) and letztes:
                 neu["#letztes"] = letztes
             neu["#abonniert"] = list(self.muster)
+            jetzt, seit = int(time.time()), self.hoert_seit
+            if seit:
+                Mithoerer.getrennt_seit = 0
+            elif not 0 < Mithoerer.getrennt_seit <= jetzt:
+                Mithoerer.getrennt_seit = jetzt
+            neu["#hoert_seit"] = seit            # 0 = nicht verbunden
+            neu["#getrennt_seit"] = Mithoerer.getrennt_seit
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(neu, f, ensure_ascii=False, indent=1)
             os.replace(tmp, p["stand"])
@@ -496,6 +510,8 @@ class Mithoerer:
                 self.klient.unsubscribe(m)
             for m in dazu:
                 self.klient.subscribe(m)
+            if dazu:
+                self.hoert_seit = int(time.time())
         log("Themenliste geaendert - abonniert: %s; abbestellt: %s"
             % (", ".join(dazu) or "-", ", ".join(weg) or "-"))
 
@@ -728,6 +744,7 @@ def main():
     while laeuft:
         # M3: nach einem Abbruch mit der Liste, die JETZT gilt.
         h = Mithoerer(zug, themen() or m)
+        h.stand_schreiben()
         try:
             h.verbinden()
             log("verbunden mit %s:%d" % (zug["host"], zug["port"]))

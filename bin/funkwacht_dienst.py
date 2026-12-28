@@ -84,8 +84,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fw_pruef  # noqa: E402
 import fw_fassung  # noqa: E402
 from haus_bereiche import HB_BEREICHE, hb_melden_faellig, hb_logtext  # noqa: E402  (1.0.32, Regeln/07)
+from meld_merker import merker_lesen, merker_schreiben, merker_wartet  # noqa: E402
 
 laeuft = True
+# Start des Dauerlaufs (Unix-Zeit); 0 bei --einmal und --trocken.
+gestartet = 0.0
 
 # Wo der USB-Baum liegt. Als Konstante und nicht fest im Text, damit
 # sich die Auswertung gegen einen nachgebauten Baum messen laesst -
@@ -726,6 +729,17 @@ def alter_mqtt(thema):
         return max(0.0, time.time() - float(ts))
     except (TypeError, ValueError):
         return None
+
+
+def hoerzeit(jetzt, uptime) -> float:
+    """Wie lange hoert der Mithoerer schon ununterbrochen zu? 0: keine Verbindung. Ohne Angabe: seit dem Start des
+    Waechters. Nie laenger, als das System laeuft: der Zeitabgleich stellt die Uhr nach dem Start um Stunden vor."""
+    d, _ = json_lesen(pfade()["mqtt_stand"], {})
+    seit = d.get("#hoert_seit") if isinstance(d, dict) else None
+    if seit == 0:
+        return 0.0
+    werte = [w for w in (gestartet, seit) if isinstance(w, (int, float)) and 0 < w <= jetzt]
+    return min(jetzt - max(werte) if werte else float("inf"), uptime if uptime >= 0 else float("inf"))
 
 
 def eines_messen(art, pfad, thema, g, vorher_groesse):
@@ -1597,17 +1611,24 @@ def mqtt_leeren(warten=3.0) -> int:
 # Historie, Ereignisse, Verlauf
 # ======================================================================
 
+def historie_schreiben(h) -> str:
+    """Meldestand, Heilversuche und Zaehler als EIN Merker: 'daten', 'ersatz' (Datenordner nicht beschreibbar) oder ''."""
+    return merker_schreiben(pfade()["historie"], json.dumps(h, indent=1))
+
+
 def historie_lesen() -> dict:
-    h, zustand = json_lesen(pfade()["historie"], {})
-    if zustand == "kaputt":
+    roh = merker_lesen(pfade()["historie"])
+    try:
+        h = json.loads(roh) if roh else {}
+    except ValueError:
+        h = None
+    if not isinstance(h, dict):
         log("historie.json ist unlesbar und wird als .kaputt beiseitegelegt.",
             "historie_kaputt")
         try:
             os.replace(pfade()["historie"], pfade()["historie"] + ".kaputt")
         except Exception:
             pass
-        h = {}
-    if not isinstance(h, dict):
         h = {}
     h.setdefault("geheilt_gesamt", 0)
     h.setdefault("versuche_gesamt", 0)
@@ -1616,6 +1637,9 @@ def historie_lesen() -> dict:
     h.setdefault("ereignisse", [])
     h.setdefault("wartung_bis", 0)
     return h
+
+
+LEER = {"z": 0, "s": 0, "g": 0}      # nichts gestoert, nichts gemeldet
 
 
 def historie_eintrag(h, nr) -> dict:
@@ -1633,8 +1657,46 @@ def historie_eintrag(h, nr) -> dict:
     e.setdefault("stufenstatistik", {})   # {"1": [versuche, erfolge], ...}
     e.setdefault("pruefe_stufe", 0)
     e.setdefault("pruefe_ab", 0)
+    m = e.get("meld")
+    if not isinstance(m, dict) or not all(isinstance(m.get(k), (int, float)) for k in ("z", "s", "g")):
+        krank = 0 if e["war_ok"] else 1
+        e["meld"] = {"z": krank, "s": int(fw_pruef.zahl(e["seit_zeit"], 0)), "g": krank}
+    if not isinstance(e.get("gesagt"), dict):     # meld: das Urteil (Healthcheck), gesagt: was hinausging
+        e["gesagt"] = dict(e["meld"])
     h["geraete"][str(nr)] = e
     return e
+
+
+def meldestand_zuordnen(hist, geraete, noch, jetzt) -> None:
+    """Was gemeldet ist, gehoert dem Stick, nicht der Zeile: Es geht mit ihm an seine neue, samt der Nummer 'k', unter der ihn die
+    Bruecke kennt. Ein neuer Stick faengt bei null an, eine leere Zeile auch."""
+    namen = {str(nr): g["name"] for nr, g in enumerate(geraete, start=1) if g["name"] != ""}
+    alt = {}
+    bekannt = set(hist["geraete"])
+    for nr in bekannt | set(namen):
+        he = historie_eintrag(hist, nr)
+        he["meld"].setdefault("n", namen.get(nr, "") if nr in bekannt else "")
+        he.setdefault("k", int(nr))
+        alt[nr] = {f: he.pop(f) for f in ("meld", "gesagt", "wege_aus", "k") if f in he}
+    her = {nr: nr for nr, n in namen.items() if alt[nr]["meld"]["n"] == n}
+    for nr, n in namen.items():
+        x = next((x for x in sorted(alt) if x not in her.values() and alt[x]["meld"]["n"] == n), None)
+        if nr not in her and x:
+            her[nr] = x
+    vergeben = {alt[x]["k"] for x in her.values()}
+    frei = hist["frei"] = {k: t for k, t in hist.get("frei", {}).items() if abs(jetzt - t) < 86400}     # Nummern ausgetragener Sticks ruhen einen Tag, an ihnen haengt die Sperre
+    frei.update({str(a["k"]): int(jetzt) for a in alt.values() if a["meld"]["n"] and a["k"] not in vergeben})
+    for k in set(noch) - {str(k) for k in vergeben}:
+        del noch[k]
+    for nr, he in hist["geraete"].items():
+        if nr in her:
+            he.update(alt[her[nr]])
+            continue
+        he.update(meld=dict(LEER, s=int(jetzt), n=namen.get(nr, "")), gesagt=dict(LEER, s=int(jetzt)))
+        if nr in namen:
+            k_frei = [k for k in [int(nr), *range(1, 100)] if k not in vergeben and (k == int(nr) or str(k) not in namen)]
+            he["k"] = next((k for k in k_frei if str(k) not in frei), k_frei[0])
+            vergeben.add(he["k"])
 
 
 def statistik_lesen(he) -> dict:
@@ -1805,16 +1867,16 @@ def durchlauf(cfg, hist, tabu, jetzt=None):
     # Entwurfsfehler mit zwei Folgen: ein Aufruf mit --einmal haette NIE
     # geheilt (dort ist der eigene Start immer gerade eben), und nach jedem
     # Neustart des Waechters waeren zwei Minuten verloren gewesen - obwohl
-    # Datei, USB und HTTP dann laengst wieder messbar sind. Das einzige, was
-    # nach einem Neustart des Waechters wirklich fehlt, sind die
-    # MQTT-Zeitstempel, und dafuer gibt es "nie_gesehen heilt nicht".
+    # Datei, USB und HTTP dann laengst wieder messbar sind. Nur die
+    # MQTT-Zeitstempel sind dann alt, ohne etwas zu beweisen: ihre Schonzeit
+    # rechnet je Stick ab der letzten Verbindung des Mithoerers (hoerzeit()).
     #
     # Fail safe: laesst sich die Betriebsdauer nicht lesen (-1), gilt KEINE
     # Schonzeit - sonst taete der Waechter dort dauerhaft nichts.
     schonzeit = bool(anlauf and 0 <= uptime < anlauf)
     sperre = sperre_bestimmen(cfg, hist, jetzt)
 
-    neu = {"zeit": int(jetzt), "geraete": {}, "tabu": tabu, "ok": 1, "krank": 0,
+    neu = {"zeit": int(jetzt), "geraete": {}, "tabu": tabu, "ok": 1, "krank": 0, "gemeldet": 0,
            "alarm": 0, "kaputt": int(cfg.get("kaputt", 0)),
            "sperre": sperre, "gesperrt": 1 if sperre else 0,
            "schonzeit": 1 if schonzeit else 0,
@@ -1823,6 +1885,13 @@ def durchlauf(cfg, hist, tabu, jetzt=None):
            "versuche_gesamt": int(hist.get("versuche_gesamt", 0))}
     entschluesse = []
     meldungen = []
+    haelt = []
+    weg = None      # hoechstens einmal je Durchgang gefragt
+    gehoert = hoerzeit(jetzt, uptime)
+    noch = hist.setdefault("ansage_noch", {})     # k -> [Name, ok, Grund, erster Versuch, letzter Versuch]: die Bruecke antwortete nicht
+    angehalten_auswerten(hist, jetzt)
+    if cfg["geraete"]:
+        meldestand_zuordnen(hist, cfg["geraete"], noch, jetzt)
 
     for nr, g in enumerate(cfg["geraete"], start=1):
         if g["name"] == "":
@@ -1838,8 +1907,10 @@ def durchlauf(cfg, hist, tabu, jetzt=None):
         fehlt = dienst_fehlt_hinweis(g)
         if fehlt:
             bemerkung = " / ".join(x for x in (bemerkung, fehlt) if x)
+        an_mqtt = fw_pruef.haengt_an_mqtt(g, a1, a2, jetzt)
         entschluss = fw_pruef.entscheiden(
-            g, alter, verlauf, bisher, jetzt, schonzeit=schonzeit, sperre=sperre,
+            g, alter, verlauf, bisher, jetzt,
+            schonzeit=schonzeit or (an_mqtt and gehoert < g["hoechstalter"]), sperre=sperre,
             statistik=statistik_lesen(he),
             letzter_versuch=float(he.get("erholung_ab") or 0) or None, dienst_fehlt=bool(fehlt))
         entschluesse.append(entschluss)
@@ -1861,9 +1932,27 @@ def durchlauf(cfg, hist, tabu, jetzt=None):
         ist_ok = 1 if entschluss["ok"] else 0
         if ist_ok != int(he.get("war_ok", 1)) or not he.get("seit_zeit"):
             he["seit_zeit"] = jetzt
-            if ist_ok != int(he.get("war_ok", 1)):
-                meldungen.append((nr, g["name"], ist_ok, entschluss["grund"]))
             he["war_ok"] = ist_ok
+
+        # --- Melden: nur Bewiesenes, in der Wartung nichts ------------
+        if not neu["wartung"]:
+            def urteil(e, seit):
+                return fw_pruef.meld_urteil(e, g, entschluss, an_mqtt, min(uptime if uptime >= 0 else seit, seit),
+                                            min(gehoert, seit), anlauf, cfg["takt"], jetzt)
+            he["meld"], _ = urteil(he["meld"], float("inf"))
+            he["meld"]["n"] = g["name"]
+            if not entschluss["ok"]:
+                weg = meldeweg_an(cfg) if weg is None else weg
+                if not weg:     # nichts gilt als gemeldet; nach dem Einschalten zaehlt die Zeit neu
+                    he.update(gesagt=dict(LEER, s=int(jetzt)), wege_aus=int(jetzt))
+            seit = jetzt - he.get("wege_aus", 0)
+            he["gesagt"], tat = urteil(he["gesagt"], seit if seit >= 0 else float("inf"))
+            if tat != "nichts":
+                meldungen.append((he["k"], g["name"], 1 if tat == "wieder" else 0, entschluss["grund"]))
+            elif he["gesagt"]["g"] == 1 - ist_ok:
+                haelt.append((he["k"], g["name"], ist_ok, entschluss["grund"]))
+        if he["meld"]["g"]:
+            neu["gemeldet"] += 1
 
         e = {"name": g["name"], "art": g["art"], "ok": ist_ok,
              "grund": entschluss["grund"],
@@ -1905,7 +1994,36 @@ def durchlauf(cfg, hist, tabu, jetzt=None):
     neu["felder"] = {h2: w for _, h2, w in felder(neu) if h2 is not None}
     if meldungen:
         melden(cfg, meldungen)
+    for m in meldungen:
+        noch[str(m[0])] = [m[1], m[2], m[3], int(jetzt), 0]
+    for nr, (name, ok, grund, seit, zuletzt) in list(noch.items()):
+        if 0 <= jetzt - zuletzt < min(900, zuletzt - seit):     # die Abstaende verdoppeln sich bis 15 Minuten
+            continue
+        if ansagen([(int(nr), name, ok, grund)], seit=seit if zuletzt else 0):
+            del noch[nr]
+        else:
+            noch[nr][4] = int(jetzt)
+    offen = merker_wartet(pfade()["data"]) if haelt else {}
+    ansagen([h for h in haelt if "gestoert|%d" % h[0] in offen], 1)
     return neu
+
+
+def angehalten_auswerten(hist, jetzt):
+    """Die Marke ansage_halt legt "dienst.sh stop" an: Was gemeldet ist, faellt still zurueck. Laesst sie sich nicht loeschen, wirkt sie einmal."""
+    datei = os.path.join(pfade()["data"], "ansage_halt")
+    try:
+        marke = os.stat(datei).st_mtime_ns
+    except OSError:
+        return
+    if marke != hist.get("ansage_halt"):
+        for he in hist["geraete"].values():
+            he["gesagt"] = dict(LEER, s=int(jetzt))
+        hist["ansage_noch"].clear()
+        hist["ansage_halt"] = marke
+    try:
+        os.unlink(datei)
+    except OSError:
+        pass
 
 
 def ausfuehren(cfg, hist, he, g, nr, entschluss, tabu, jetzt, neu) -> dict:
@@ -1952,6 +2070,14 @@ def ausfuehren(cfg, hist, he, g, nr, entschluss, tabu, jetzt, neu) -> dict:
             "letzte": int(jetzt)}
 
 
+def meldeweg_an(cfg) -> bool:
+    """Ist fuer eine Stoerung ein Weg an (LoxBerry-Benachrichtigung, SignalBot, Ansage)? Die Ansage kennt nur die Bruecke."""
+    if cfg.get("melden_aktiv") or cfg.get("signal_ein"):
+        return True
+    helfer = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fw_ansage.php")
+    return bool(cfg.get("ansage_gestoert")) and befehl(["php", helfer], 30, '{"anlass": "an"}')[0] != 3
+
+
 def melden(cfg, meldungen):
     """Nur beim WECHSEL des Befundes melden - und mit Entwarnung.
 
@@ -1965,29 +2091,32 @@ def melden(cfg, meldungen):
     if gut:
         text = "Wieder in Ordnung: " + ", ".join(m[1] for m in gut)
         benachrichtigen(cfg, 6, text)
-    ansagen(meldungen)
 
 
-def ansagen(meldungen):
+def ansagen(meldungen, haelt=0, seit=0) -> bool:
     """Nr. 36 b (Stufe 2, seit 1.0.11): die Ansage ueber die gemeinsame Sprachausgabe.
 
-    Je Stick, dessen Befund wechselt, ein Aufruf von bin/fw_ansage.php - der Auftrag auf der
-    Standardeingabe, nie auf der Kommandozeile. Ob gesprochen wird (Ausgabeart, Anlass,
+    Je Stick, dessen Befund wechselt, ein Aufruf von bin/fw_ansage.php (dazu einer je Durchgang mit 'haelt', solange
+    seine Meldung auf das Ende der Sperre oder auf den Broker wartet) - der Auftrag auf der Standardeingabe, nie auf der Kommandozeile. Ob gesprochen wird (Ausgabeart, Anlass,
     Wiederholsperre), entscheidet die PHP-Seite; sie schreibt auch das Ergebnis ins Protokoll. Hier
     steht nur der Aufruf: ab Werk ist die Ausgabeart 'aus', die Bruecke antwortet dann mit 3. Scheitert
-    der Aufruf selbst, steht das einmal im Protokoll - LoxBerry-Meldung, SignalBot, MQTT und Endpunkt
-    laufen davon unabhaengig.
+    der Aufruf selbst, steht das einmal im Protokoll - LoxBerry-Meldung, MQTT und Endpunkt
+    laufen davon unabhaengig. Rueckgabe False: Eine Antwort blieb aus; dann kommt der Auftrag noch einmal, seit = der erste Versuch.
     """
     helfer = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fw_ansage.php")
+    alle = True
     if not os.path.isfile(helfer):
-        return
+        return alle
     for nr, name, ok, grund in meldungen:
         # 1.0.32: dazu der Grund (Kuerzel aus fw_pruef) - die Meldung an SignalBot traegt ihn, die Ansage nicht
-        auftrag = json.dumps({"anlass": "wieder" if ok else "gestoert", "nr": int(nr), "name": name, "grund": str(grund or "")})
+        auftrag = json.dumps({"anlass": "wieder" if ok else "gestoert", "nr": int(nr), "name": name, "grund": str(grund or ""),
+                              "haelt": haelt, "seit": seit})
         rc, aus = befehl(["php", helfer], 30, auftrag)
+        alle = alle and "ANSAGE;" in aus
         if rc not in (0, 1, 3):
             log("Ansage: Aufruf von fw_ansage.php gescheitert (rc %d: %s)" % (rc, aus.strip()[:160]),
                 "ansage_aufruf")
+    return alle
 
 
 # Gruppe 44 (1.0.17, B1): Lebenszeichen 0...999, je Durchgang eins weiter, dann
@@ -2082,8 +2211,9 @@ def trockenlauf(cfg, hist, tabu):
         fehlt = dienst_fehlt_hinweis(g)
         if fehlt:
             bem = " / ".join(x for x in (bem, fehlt) if x)
+        neu = fw_pruef.haengt_an_mqtt(g, a1, a2, jetzt) and hoerzeit(jetzt, uptime) < g["hoechstalter"]
         e = fw_pruef.entscheiden(g, alter, verlauf, bisher, jetzt,
-                                 schonzeit=schonzeit, sperre=sperre,
+                                 schonzeit=schonzeit or neu, sperre=sperre,
                                  statistik=statistik_lesen(he),
                                  letzter_versuch=float(he.get("erholung_ab") or 0) or None,
                                  dienst_fehlt=bool(fehlt))
@@ -2377,7 +2507,7 @@ def konfiguration_vervollstaendigen():
 
 
 def main():
-    global laeuft
+    global laeuft, gestartet
     argv = sys.argv[1:]
 
     # 1.0.22 (K8a): ein unbekannter Schalter (Tippfehler --selbtest) startet nicht den Waechter. Wert nur hinter --heile.
@@ -2478,7 +2608,7 @@ def main():
             # Schreiben lagen die Heilung und bis zu 30 s Wartezeit.
             frisch = historie_lesen()
             hand_buchen(frisch, cfg, buchung[0], buchung[1], buchung[2], buchung[3])
-            if not json_schreiben(pfade()["historie"], frisch):
+            if not historie_schreiben(frisch):
                 print("ACHTUNG: historie.json liess sich nicht schreiben - der Versuch "
                       "steht nicht im Verlauf.")
                 return 1
@@ -2490,6 +2620,7 @@ def main():
     p = pfade()
     letzte_tabu = None
     einmal = "--einmal" in argv
+    gestartet = 0.0 if einmal else time.time()
     # 1.0.25 (Regeln/05): fehlende Vorgaben einmal in funkwacht.json schreiben - vor dem ersten Lesen der Konfiguration.
     konfiguration_vervollstaendigen()
     while laeuft:
@@ -2504,14 +2635,16 @@ def main():
         neu = durchlauf(cfg, hist, tabu)
         zaehler_weiter()
         # U1: eine gescheiterte Schrift wird gesagt, nicht verschwiegen.
-        if not json_schreiben(p["historie"], hist):
-            log("historie.json liess sich nicht schreiben - Zaehler und Verlauf dieses "
-                "Durchlaufs fehlen.", "schreiben_historie", kb=cfg["log_kb"])
+        if historie_schreiben(hist) != "daten":
+            log("historie.json liess sich nicht schreiben - bis es wieder geht, gelten Zaehler und "
+                "Verlauf aus dem Zwischenordner.", "schreiben_historie", kb=cfg["log_kb"])
         neu["haus_bereiche"] = list(HB_BEREICHE)   # 1.0.32: der Reiter Test vergleicht sie mit der Oberflaeche
         if not json_schreiben(p["stand"], neu):
             log("stand.json liess sich nicht schreiben - Oberflaeche und Endpunkt zeigen "
                 "den vorigen Stand.", "schreiben_stand", kb=cfg["log_kb"])
         veroeffentlichen(cfg, neu)
+        if merker_lesen(os.path.join(pfade()["data"], "glocke_warte.json")):
+            befehl(["php", os.path.join(os.path.dirname(os.path.abspath(__file__)), "fw_notify.php"), "--wartende", "", pfade()["plugin"]], 20)
         if einmal:
             return 0
         ende = time.time() + cfg["takt"]

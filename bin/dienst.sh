@@ -402,6 +402,7 @@ case "$1" in
         stop_p "$MPID" fw_mqtt.py || RC=1
         stop_p "$WPID" funkwacht_dienst.py || RC=1
         if [ "$RC" = "0" ]; then
+            [ -n "${OHNE_HALT:-}" ] || upgrade_laeuft || [ ! -d "$DATA" ] || touch "$DATA/ansage_halt" 2>/dev/null     # die Lage der Meldungen faellt still zurueck
             echo "Funkwacht angehalten."
         else
             # "angehalten" ist eine Zusicherung, kein Rueckgabewert. Wer nicht
@@ -416,7 +417,7 @@ case "$1" in
             echo "Eine Aktualisierung dieses Plugins laeuft - der Dienst wurde nicht angefasst. Lief er vorher und wurde er seitdem nicht angehalten, startet ihn die Installation am Ende selbst; sonst danach erneut starten."
             exit 0
         fi
-        "$0" stop
+        OHNE_HALT=1 "$0" stop
         "$0" start
         ;;
     status)

@@ -1251,6 +1251,17 @@ function fw_dienst_pid($datei = 'dienst.pid', $prozess = 'funkwacht_dienst.py')
 
 function fw_mithoerer_pid() { return fw_dienst_pid('mithoerer.pid', 'fw_mqtt.py'); }
 
+/** Seit wie vielen Sekunden hat der laufende Mithoerer keine Verbindung zum Broker? Bis zehn Minuten 0, hoechstens die Laufzeit des LoxBerry. */
+function fw_mithoerer_getrennt()
+{
+    $d = fw_json_lesen(fw_paths()['mqttstand']);
+    $seit = isset($d['#getrennt_seit']) && is_numeric($d['#getrennt_seit']) ? (int) $d['#getrennt_seit'] : 0;
+    $weg = $seit > 0 ? time() - $seit : 0;
+    $lauf = gesund_laufzeit();
+    if ($lauf >= 0) { $weg = min($weg, $lauf); }
+    return $weg > 600 ? $weg : 0;
+}
+
 /**
  * Liegt diese Datei im ausgepackten Archiv (webfrontend/html/fw_lib.php)?
  * Nur dann gilt der Rueckfall auf die Nachbarn des Archivs (bin/,
@@ -2876,19 +2887,12 @@ function fw_ansage_warte($fn)
 {
     $d = fw_paths()['datadir'];
     if (!is_dir($d)) { @mkdir($d, 0775, true); }
-    $f = $d . '/ansage_warte.json';
-    $h = @fopen($f, 'c+');
-    if ($h === false) { return null; }
-    if (!flock($h, LOCK_EX)) { fclose($h); return null; }
+    $h = meld_auf($d . '/ansage_warte.json');
+    if ($h === null) { return null; }
     $alt = json_decode((string) stream_get_contents($h), true);
     list($neu, $erg) = call_user_func($fn, is_array($alt) ? $alt : array());
-    rewind($h);
-    ftruncate($h, 0);
-    fwrite($h, (string) json_encode($neu));
-    fflush($h);
-    flock($h, LOCK_UN);
+    meld_fuellen($h, $neu);
     fclose($h);
-    @chmod($f, 0600);
     return $erg;
 }
 
@@ -2984,11 +2988,11 @@ function fw_ansage_direkt($text, array $e = array(), $tts = null)
  * Der Sender: eigene Sperre, nimmt die Warteliste und spricht nach den Regeln. "aus" und "kein Ziel eingerichtet" hinterlassen keine Zeile;
  * ein gescheitertes Ziel genau eine je Aenderung (ab Werk EIN darf kein Protokoll vollaufen). Text und Token stehen nie im Protokoll.
  */
-function fw_ansage_senden($jetzt = null)
+function fw_ansage_senden($jetzt = null, $noch = 20)
 {
     $d = fw_paths()['datadir'];
     if (!is_dir($d)) { @mkdir($d, 0775, true); }
-    $fh = @fopen($d . '/ansage_senden.lock', 'c');
+    $fh = @fopen(meld_ort($d . '/ansage_senden.lock'), 'c');
     if ($fh === false || !flock($fh, LOCK_EX | LOCK_NB)) { return 'laeuft'; }
     $erg = 'nichts';
     $l = fw_ansage_warte(function ($alt) { return array(array(), $alt); });
@@ -2997,12 +3001,10 @@ function fw_ansage_senden($jetzt = null)
     foreach (is_array($l) ? $l : array() as $e) {
         if (is_array($e) && isset($e['zeit']) && $jetzt - (int) $e['zeit'] <= FW_ANSAGE_HOECHSTALTER) { $frisch[] = $e; }
     }
-    if ($frisch) {     // 1.0.32: die Eintraege der Meldung an SignalBot, dann die der Ansage
-        fw_meld_senden(fw_meld_weg($frisch, 'm'), fw_config(false));
-        $frisch = fw_meld_weg($frisch, 'a');
-    }
+    $frisch = meld_ueberholt($frisch);
     if ($frisch) {
         $conf = fw_config(false);
+        fw_meld_senden($frisch, $conf);
         fw_ansage_token_pflegen($conf);
         $conf = fw_config(false);
         $a = ansage_regel_sprechen($frisch, fw_tts($conf), fw_ansage_regeln($conf), fw_ansage_k());
@@ -3012,25 +3014,15 @@ function fw_ansage_senden($jetzt = null)
             $lage = $a['r']['stand'] === 1 ? 'gesprochen' : ansage_kurz($a['r']);
             if ($a['r']['stand'] === 1 || (string) @file_get_contents($merk) !== $lage) { fw_log('Ansage: ' . ansage_regel_kurz($a)); }
             @file_put_contents($merk, $lage);
-        } elseif ($a['regel'] !== 'AUS' && $a['regel'] !== 'KEIN_ZIEL') {
+        } elseif (!in_array($a['regel'], array('AUS', 'KEIN_ZIEL', 'KEIN_TEXT'), true)) {     // KEIN_TEXT: alles war nur fuer SignalBot
             fw_log('Ansage entfaellt: ' . ansage_regel_kurz($a));
         }
     }
     flock($fh, LOCK_UN);
     fclose($fh);
+    // was waehrend des Sendens dazukam, traf auf die Sperre
+    if ($noch > 0 && fw_ansage_warte(function ($alt) { return array($alt, count($alt)); })) { fw_ansage_senden($jetzt, $noch - 1); }
     return $erg;
-}
-
-/** 1.0.32: die Eintraege eines Weges ('a' Ansage, 'm' Meldung an SignalBot); ohne 'weg' (vor dem Update gelegt) fuer beide. */
-function fw_meld_weg(array $l, $weg)
-{
-    $aus = array();
-    foreach ($l as $e) {
-        if (!is_array($e)) { continue; }
-        $w = isset($e['weg']) ? (string) $e['weg'] : '';
-        if ($w === '' || $w === $weg) { unset($e['weg']); $aus[] = $e; }
-    }
-    return $aus;
 }
 
 /** Der Block tts, vervollstaendigt (ein nie gespeicherter kommt aus den Vorgaben: ab Werk EIN). */
@@ -3069,7 +3061,8 @@ function fw_ansage_k()
 
 /**
  * Eine Ansage auf Zuruf des Waechters (bin/fw_ansage.php). $eingabe: JSON {"anlass": "gestoert"|"wieder",
- * "nr": Zeilennummer, "name": Name des Sticks}. Rueckgabe array(Rueckgabewert, Zeile fuer stdout):
+ * "nr": Zeilennummer, "name": Name des Sticks, "haelt": 1 = schon gemeldet, haelt an, "seit": der erste Versuch, auf den die Antwort
+ * ausblieb}. Rueckgabe array(Rueckgabewert, Zeile fuer stdout):
  * 0 gesendet, 1 gescheitert, 3 nichts gesendet ohne Fehler (aus, abgewaehlt, gesperrt), 2 Aufruf falsch.
  * Die Zeile ist ASCII und traegt weder Text noch Token.
  */
@@ -3077,6 +3070,10 @@ function fw_ansage_ausfuehren($eingabe, $jetzt = null)
 {
     $jetzt = $jetzt === null ? time() : (int) $jetzt;
     $d = is_string($eingabe) ? json_decode($eingabe, true) : null;
+    if (is_array($d) && isset($d['anlass']) && $d['anlass'] === 'an') {
+        return fw_ansage_anlass_sprache('gestoert') && ansage_hoerbar(fw_tts(), fw_ansage_regeln(), fw_ansage_k())
+            ? array(0, 'ANSAGE;STAND=1;KENNUNG=AN') : array(3, 'ANSAGE;STAND=-2;KENNUNG=AUS');
+    }
     $anl = fw_ansage_anlaesse();
     if (!is_array($d) || !isset($d['anlass']) || !is_string($d['anlass']) || !isset($anl[$d['anlass']])
         || !isset($d['nr']) || !is_int($d['nr']) || $d['nr'] < 1 || $d['nr'] > 99
@@ -3086,9 +3083,22 @@ function fw_ansage_ausfuehren($eingabe, $jetzt = null)
     }
     $cfg = fw_config(false);
     /* 1.0.32 (Signal-Welle): Ansage (Ausgabeart und ihr Haken, wie bisher) und Meldung an SignalBot (signal_ein, mit dem
-     * Grund) je mit eigenem Eintrag ('weg' a|m); der Sender trennt sie (fw_meld_weg()). Ohne beides wie bisher: nichts. */
+     * Grund) je mit eigenem Eintrag ('weg' a|m). Ohne beides wie bisher: nichts. */
     $will_a = fw_ansage_an($cfg) && !empty($cfg[$anl[$d['anlass']]]);
     $will_m = meld_anlass_an(fw_meld_block($cfg), $d['anlass']);
+    $haelt = !empty($d['haelt']);
+    $seit = !$haelt && isset($d['seit']) && is_int($d['seit']) ? $d['seit'] : 0;
+    $schon = meld_seither($d['anlass'] . '|' . $d['nr'], $seit, fw_paths()['datadir'], $jetzt);
+    if ($schon !== '') {
+        $will_a = $will_a && strpos($schon, 'a') === false;
+        $will_m = $will_m && strpos($schon, 'm') === false;
+        if (!$will_a && !$will_m) { return array(0, 'ANSAGE;STAND=1;KENNUNG=SCHON'); }
+    }
+    $weg = fw_meld_nachholen('gestoert|' . $d['nr'], $d['anlass'] === 'gestoert' && ($will_a || $will_m) ? ($haelt ? 1 : 2) : 0, $seit > 0 ? $seit : $jetzt);
+    if ($haelt) {
+        $will_a = $will_a && strpos($weg, 'a') !== false;
+        $will_m = $will_m && strpos($weg, 'm') !== false;
+    }
     if (!fw_ansage_an($cfg) && !fw_meld_aktiv($cfg)) {
         return array(3, 'ANSAGE;STAND=-2;KENNUNG=AUS');
     }
@@ -3799,14 +3809,18 @@ function fw_gesund_lage()
             $takt = max(15, isset($cfg['takt']) ? (int) $cfg['takt'] : 60);
             $b[] = $veraltet = gesund_b_alter('MESSUNG', $alter, max(600, 3 * $takt), null, gesund_dateialter($p['datadir'] . '/dienst.pid'));
             $st = fw_stand();
-            $krank = isset($st['krank']) && is_numeric($st['krank']) ? (int) $st['krank'] : 0;
+            $feld = isset($st['gemeldet']) ? 'gemeldet' : 'krank';      // dasselbe Urteil wie die Meldung
+            $krank = isset($st[$feld]) && is_numeric($st[$feld]) ? (int) $st[$feld] : 0;
             if ($krank > 0 && $veraltet === null) { $b[] = array(4, sprintf(fw_t('GESUND.GESTOERT'), $krank)); }
         }
         foreach (isset($cfg['geraete']) && is_array($cfg['geraete']) ? $cfg['geraete'] : array() as $g) {
             if ($laeuft && is_array($g) && !empty($g['name']) && !empty($g['aktiv'])
-                    && ((isset($g['art']) && $g['art'] === 'mqtt') || (isset($g['art2']) && $g['art2'] === 'mqtt'))
-                    && (int) fw_mithoerer_pid() <= 0) {
-                $b[] = array(4, fw_t('GESUND.MITHOERER'));
+                    && ((isset($g['art']) && $g['art'] === 'mqtt') || (isset($g['art2']) && $g['art2'] === 'mqtt'))) {
+                if ((int) fw_mithoerer_pid() <= 0) {
+                    $b[] = array(4, fw_t('GESUND.MITHOERER'));
+                } elseif (($weg = fw_mithoerer_getrennt()) > 0) {
+                    $b[] = array(4, sprintf(fw_t('GESUND.GETRENNT'), gesund_dauer($weg)));
+                }
                 break;
             }
         }
@@ -3851,8 +3865,8 @@ if (!function_exists('fw_meld_block')) {
  *
  * Auftrag des Hausherrn 23.11.2026, Entscheidungen 23./24.11.2026: dieselben Anlaesse wie die Ansage, eigener Haken je
  * Anlass, ab Werk aus; Sperre, Bremse und Versand im Modul. Die Erkennung laeuft auch ohne Ausgabeart, wenn eine Meldung
- * eingeschaltet ist (fw_meld_aktiv()), und legt einen Anlass hin, wenn Ansage ODER Meldung ihn will
- * (fw_meld_will()); der Sender trennt die Wege wieder (fw_meld_nur_ansage()).
+ * eingeschaltet ist (fw_meld_aktiv()), und legt einen Anlass hin, wenn Ansage ODER Meldung ihn will;
+ * 'weg' am Eintrag sagt den Modulen, fuer wen er ist.
  */
 
 /** Die meldbaren Anlaesse: Name => Beschriftung (dieselben wie die Ansage). */
@@ -3896,30 +3910,23 @@ function fw_meld_aktiv($cfg = null)
     return meld_irgendein_an(fw_meld_block($cfg));
 }
 
-/** Will die Ansage ODER die Meldung diesen Anlass? */
-function fw_meld_will($a, $cfg = null)
-{
-    if ($cfg === null) { $cfg = fw_config(false); }
-    return fw_ansage_anlass_sprache($a, $cfg) || meld_anlass_an(fw_meld_block($cfg), (string) $a);
-}
-
 /** Der Kontext des Moduls: Datenordner (data/plugins/<ordner>, daraus der Absender) und Texte - wie bei der Ansage. */
 function fw_meld_k()
 {
     return fw_ansage_k();
 }
 
-/** Fuer die Ansage nur Eintraege, deren Ansage-Haken gesetzt ist; ein Eintrag ohne bekannten Anlass bleibt wie bisher. */
-function fw_meld_nur_ansage(array $l, $cfg = null)
+/** Fiel eine Stoerung in die Sperre und haelt sie an: die Wege, auf denen sie jetzt noch einmal zu legen ist (meld_nachholen()). */
+function fw_meld_nachholen($s, $stand, $jetzt)
 {
-    if ($cfg === null) { $cfg = fw_config(false); }
-    $anl = fw_meld_anlaesse();
-    $aus = array();
-    foreach ($l as $e) {
-        if (is_array($e) && array_key_exists(meld_anlass_von($e), $anl) && !fw_ansage_anlass_sprache(meld_anlass_von($e), $cfg)) { continue; }
-        $aus[] = $e;
-    }
-    return $aus;
+    if (!function_exists('meld_nachholen')) { return ''; }
+    $d = fw_paths()['datadir'];
+    return meld_nachholen($s, $stand, $jetzt, $d, function () use ($d, $s) {
+        $c = fw_config(false);
+        $a = strtok($s, '|');
+        return array('block' => fw_meld_block($c), 'm' => fw_meld_block($c)['sperre_min'], 'a' => fw_ansage_regeln($c)['sperre_min'], 'ordner' => $d,
+            'ansage' => fw_ansage_anlass_sprache($a, $c) && ansage_hoerbar(fw_tts($c), fw_ansage_regeln($c), fw_ansage_k()));
+    });
 }
 
 /** Die Eintraege an SignalBot melden. Protokoll: eine Zeile, wenn gesendet oder gescheitert (nie der Text). */
@@ -3943,19 +3950,4 @@ function fw_meld_test()
     return $r;
 }
 
-/** Der Block im Einstellungsformular (unter den Ansage-Regeln, im selben Formular), mit Lage und Knopf. */
-function fw_meld_form_html($cfg = null)
-{
-    if ($cfg === null) { $cfg = fw_config(false); }
-    $e = function ($s) { return htmlspecialchars((string) $s, ENT_QUOTES, 'UTF-8'); };
-    $k = fw_meld_k();
-    $o = array();
-    $o[] = '<h3>' . $e(meld_t('TITEL', $k)) . '</h3>';
-    $o[] = meld_formular_html(fw_meld_block($cfg), fw_meld_anlaesse(), array(), $k);
-    list(, $lage) = meld_pruefzeile(fw_meld_block($cfg), fw_meld_bean($cfg), $k);
-    $o[] = '<div class="sm-hilfe">' . $e(meld_t('F_TEST', $k) . ' ' . $lage) . '</div>';
-    $o[] = '<div class="sm-knopfreihe"><button data-role="none" class="sm-btn sm-b-aktion" type="submit" name="meld_test" value="1">'
-         . $e(meld_t('K_TEST', $k)) . '</button></div>';
-    return implode("\n", $o) . "\n";
-}
 }
